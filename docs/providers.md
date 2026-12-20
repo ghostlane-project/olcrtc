@@ -44,8 +44,8 @@ names each:
 | `jitsi` | `jitsi` | upstream carrier; instance pools in [`jitsi.instances.yaml`](./jitsi.instances.yaml) |
 | `telemost` | `goolom` | the relay currently forwards a guest's track only as a trickle ([#58](https://github.com/ghostlane-project/olcrtc/issues/58)) |
 | `wbstream` | `livekit` | needs a WB account token |
-| `salutejazz` | `salutejazz` | LiveKit-protocol SFU behind Sber's TURN; relay window per destination ([#49](https://github.com/ghostlane-project/olcrtc/issues/49)) |
-| `vkcalls` | `vkcalls` | VK Calls rooms |
+| `salutejazz` | `salutejazz` | LiveKit-protocol SFU behind Sber's TURN; relay window per destination ([#49](https://github.com/ghostlane-project/olcrtc/issues/49)); Sber has refused to make an anonymous room since 2026-11-29 |
+| `vkcalls` | `vkcalls` | VK Calls rooms; VK has refused every guest since 2026-12-02 (error 960, "Call requires auth") |
 | `mtslink` | `mtslink` | MTS Link; the SFU forwards VP9/H264, so the line's transport is `vp8channel` with the engine dressing frames as VP9; a client reaches the SFU over ICE-TCP unless its room link asks otherwise (`?ice=udp`, `?ice=both`, [#60](https://github.com/ghostlane-project/olcrtc/issues/60)); a server joins over UDP |
 | `dion` | `dion` | DION video meetings (dion.vc); both ends join as guests with no account, the room is a meeting link with guest access on (`https://dion.vc/event/abc-def-ghi`, also a bare slug or `dion://abc-def-ghi`); the transport is `vp8channel` alone (the server publishes its stream as a screen share, the client as a camera; one room holds the server and up to 9 clients); DION ends a call about every 90 minutes, sometimes sooner, and the engine rejoins at once, so connections through it break for a few seconds then |
 | `ktalk` | `jitsi` | Kontur Talk (a stock Jitsi behind the space's guest-session API); both ends join as guests with no account, the room is a link of the space (`https://acme.ktalk.ru/abcdefghijkl`, the space and the room in lower case); the transport is `datachannel` alone; every join asks the API for a fresh guest session, so the engine issues the credentials again before a rejoin |
