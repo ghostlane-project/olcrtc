@@ -48,6 +48,8 @@ full list.
 
 | Version | Commit | Date | Ships in |
 |---|---|---|---|
+| v0.19.0 | `ff6a3511` | 2026-12-20 | the install script's default build (`install.sh` downloads no helper binary and writes the config 0600; the signalling WebSockets of dion, maxcalls and vkcalls have an 8 MiB read limit; the egress policy also refuses the host's own interface addresses, #94) |
+| v0.18.0 | `8e99b6fc` | 2026-12-18 | a server build, `v0.18.0` (a new carrier: VK Teams, `vkteams` over `vp8channel`, also accepted as `myteam`; both ends join as guests with the call's join link, #90, #91) |
 | v0.17.0 | `00189eff` | 2026-12-03 | a server build, `v0.17.0` (a new carrier: Kontur Talk, `ktalk` over `datachannel` on the Jitsi engine, both ends guests; the Jitsi relay window sized per leg; numbered Talk frames, #88) |
 | v0.16.0 | `ae745514` | 2026-12-02 | a server build, `v0.16.0` (a new carrier: DION, `dion` over `vp8channel`; the server and the client join a room as guests, #83, #84) |
 | v0.15.1 | `42dd44d2` | 2026-11-19 | a server build, `v0.15.1` (VK Calls: a signaling socket silent for 30 s is ended and the call rejoined, #80); the Rust client carries the same fix |

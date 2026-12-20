@@ -42,8 +42,8 @@
 | `jitsi` | `jitsi` | карьер из upstream; пул инстансов в [`jitsi.instances.yaml`](./jitsi.instances.yaml) |
 | `telemost` | `goolom` | релей сейчас пересылает публикуемый трек гостя лишь жалкой струйкой ([#58](https://github.com/ghostlane-project/olcrtc/issues/58)) |
 | `wbstream` | `livekit` | нужен токен WB-аккаунта |
-| `salutejazz` | `salutejazz` | SFU на протоколе LiveKit за TURN Сбера; окно релея на получателя ([#49](https://github.com/ghostlane-project/olcrtc/issues/49)) |
-| `vkcalls` | `vkcalls` | комнаты VK Calls |
+| `salutejazz` | `salutejazz` | SFU на протоколе LiveKit за TURN Сбера; окно релея на получателя ([#49](https://github.com/ghostlane-project/olcrtc/issues/49)); с 2026-11-29 Сбер отказывается создавать анонимную комнату |
+| `vkcalls` | `vkcalls` | комнаты VK Calls; с 2026-12-02 VK отказывает каждому гостю (ошибка 960, "Call requires auth") |
 | `mtslink` | `mtslink` | МТС Линк; SFU пересылает VP9/H264, поэтому транспорт линии - `vp8channel` с движком, рядящим кадры в VP9; клиент идёт к SFU по ICE-TCP, если ссылка комнаты не просит иного (`?ice=udp`, `?ice=both`, [#60](https://github.com/ghostlane-project/olcrtc/issues/60)); сервер входит по UDP |
 | `dion` | `dion` | видеовстречи DION (dion.vc); оба конца входят гостями без аккаунта, комната - ссылка на встречу с включённым гостевым доступом (`https://dion.vc/event/abc-def-ghi`, также голый slug или `dion://abc-def-ghi`); транспорт только `vp8channel` (сервер публикует поток как показ экрана, клиент - как камеру; в комнате сервер и до 9 клиентов); DION обрывает звонок примерно раз в 90 минут, иногда раньше, движок входит заново сразу, и соединения через него на несколько секунд рвутся |
 | `ktalk` | `jitsi` | Kontur Talk (обычный Jitsi за API гостевых сессий пространства); оба конца входят гостями без аккаунта, комната - ссылка пространства (`https://acme.ktalk.ru/abcdefghijkl`, пространство и комната строчными буквами); транспорт только `datachannel`; каждый вход просит у API свежую гостевую сессию, поэтому движок выпускает учётные данные заново перед каждым повторным входом |
