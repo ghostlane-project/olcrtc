@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/openlibrecommunity/olcrtc/internal/engine/lkdata"
 )
 
 // ai-generated: the whole file (a client's unicast to the server it
@@ -72,7 +74,7 @@ func heardAnyWay(got *tally, kind string) string {
 // been forwarded by then, and slowLegSettle later the mark too.
 func loadTheRoom(t *testing.T, client *Session, got *tally) {
 	t.Helper()
-	load := startBulk(client.Send, "bulk", 4*relayMarkEvery, slowLegRecord)
+	load := startBulk(client.Send, "bulk", 4*lkdata.RelayMarkEvery, slowLegRecord)
 	if err := load.finish(t, 5*time.Second, "the load to the room"); err != nil {
 		t.Fatalf("the load to the room = %v", err)
 	}
@@ -143,11 +145,11 @@ func TestAClientWhoseServerLeftSendsToTheRoomAgain(t *testing.T) {
 			waitFor(t, 5*time.Second, "the client to see its server gone", func() bool {
 				return !slices.Contains(client.remoteIdentities(), serverID)
 			})
-			marked := fake.framesFrom(clientID, windowTopic)
+			marked := fake.framesFrom(clientID, lkdata.WindowTopic)
 			sendToTheRoom(t, client, "again")
 			waitHeard(t, 5*time.Second, "again", otherGot)
 			loadTheRoom(t, client, otherGot)
-			if extra := fake.framesFrom(clientID, windowTopic) - marked; extra != 0 {
+			if extra := fake.framesFrom(clientID, lkdata.WindowTopic) - marked; extra != 0 {
 				t.Fatalf("the client put %d window frames on the wire after its server left", extra)
 			}
 		})
@@ -172,7 +174,7 @@ func TestTheWindowFollowsARebinding(t *testing.T) {
 	upload := startBulk(client.Send, "bulk", 4<<20, slowLegRecord)
 	t.Cleanup(upload.halt)
 	held := int(upload.waitHeld(t, "the client to hold on the window toward its new server"))
-	if most := (relayWindow + slowLegRecord) / slowLegRecord; held > most {
+	if most := (lkdata.RelayWindow + slowLegRecord) / slowLegRecord; held > most {
 		t.Fatalf("the client sent %d frames to the room before it was held, over the %d a window allows", held, most)
 	}
 
@@ -210,7 +212,7 @@ func TestTheHelloBeforeConfirmationReachesTheServer(t *testing.T) {
 	sendToTheRoom(t, client, "first")
 	waitHeard(t, 5*time.Second, "first", serverGot, otherGot)
 	loadTheRoom(t, client, serverGot)
-	if marks := fake.framesFrom(client.localIdentity(), windowTopic); marks != 0 {
+	if marks := fake.framesFrom(client.localIdentity(), lkdata.WindowTopic); marks != 0 {
 		t.Fatalf("the client put %d window frames on the wire before it confirmed a server", marks)
 	}
 
@@ -240,7 +242,7 @@ func TestAServerThatLeftStaysGone(t *testing.T) {
 		}},
 		{"the roster reports it disconnected", func(server, client *Session) {
 			client.current().applyParticipants([]participant{{
-				SID: "PA_" + server.localIdentity(), Identity: server.localIdentity(), State: participantDisconnected,
+				SID: "PA_" + server.localIdentity(), Identity: server.localIdentity(), State: lkdata.StateDisconnected,
 			}})
 		}},
 	} {
@@ -257,8 +259,8 @@ func TestAServerThatLeftStaysGone(t *testing.T) {
 			// The reply the server was sending when it went: past a mark, and
 			// a small frame behind the mark, so that once the frame is in the
 			// client has handled the mark.
-			marks, echoes := fake.framesFrom(serverID, windowTopic), fake.framesFrom(clientID, windowTopic)
-			late := startBulk(func(p []byte) error { return server.SendTo(clientID, p) }, "late", relayMarkEvery+slowLegRecord, slowLegRecord)
+			marks, echoes := fake.framesFrom(serverID, lkdata.WindowTopic), fake.framesFrom(clientID, lkdata.WindowTopic)
+			late := startBulk(func(p []byte) error { return server.SendTo(clientID, p) }, "late", lkdata.RelayMarkEvery+slowLegRecord, slowLegRecord)
 			if err := late.finish(t, 5*time.Second, "the server's last reply"); err != nil {
 				t.Fatalf("the server's last reply = %v", err)
 			}
@@ -269,7 +271,7 @@ func TestAServerThatLeftStaysGone(t *testing.T) {
 				_, ok := clientGot.arrival("tail", 0)
 				return ok
 			})
-			if fake.framesFrom(serverID, windowTopic) == marks {
+			if fake.framesFrom(serverID, lkdata.WindowTopic) == marks {
 				t.Fatal("the server's last reply carried no mark")
 			}
 			if slices.Contains(client.remoteIdentities(), serverID) {
@@ -278,7 +280,7 @@ func TestAServerThatLeftStaysGone(t *testing.T) {
 			// An echo would have gone out while the mark was handled, and been
 			// relayed by now.
 			time.Sleep(slowLegSettle)
-			if extra := fake.framesFrom(clientID, windowTopic) - echoes; extra != 0 {
+			if extra := fake.framesFrom(clientID, lkdata.WindowTopic) - echoes; extra != 0 {
 				t.Fatalf("the client answered a server that had left with %d window frames", extra)
 			}
 

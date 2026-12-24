@@ -46,6 +46,12 @@ const (
 	MetricRelayPullOK    = "relay_pull_ok"    // S8: big pulls through the relay client that completed
 	MetricRelayPullTotal = "relay_pull_total" // S8: big pulls started
 	MetricFrameGaps      = "frame_gaps"       // S8: frame-gap lines in the relay client's log and the server's
+	// S9, a host that leaves and returns, and S10, ten guests.
+	MetricHostReturnOK    = "host_return_ok"     // S9: restarts after which a pull was whole
+	MetricHostReturnTotal = "host_return_total"  // S9: restarts tried
+	MetricHostReturnMsMax = "host_return_ms_max" // S9: the longest from the new server's join to a whole pull
+	MetricGuestsPullOK    = "guests_pull_ok"     // S10: guests whose big pull completed
+	MetricGuestsPullTotal = "guests_pull_total"  // S10: guests
 	// MetricHeapProfilesInWindow is S7's count of the heap profiles written
 	// over S2-S4. Each write allocates in the process S7 weighs, so a peak
 	// near its bound with a profile beside it may carry the tool's garbage.
@@ -99,6 +105,11 @@ func rulesFor(scenario string, t Thresholds) []rule {
 	case "S8":
 		return []rule{isOne(MetricRelayPair), allOf(MetricRelayPullOK, MetricRelayPullTotal), isOne(MetricPushOK),
 			atMost(MetricFrameGaps, 0)}
+	case "S9":
+		return []rule{allOf(MetricHostReturnOK, MetricHostReturnTotal),
+			atMost(MetricHostReturnMsMax, ms(hostReturnBound))}
+	case idTenGuests:
+		return []rule{allOf(MetricGuestsPullOK, MetricGuestsPullTotal)}
 	case "S7":
 		return []rule{
 			growth("heap", MetricHeapBaselineBytes, MetricHeapPeakBytes, t.HeapGrowthBytes),

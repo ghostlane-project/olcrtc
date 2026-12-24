@@ -16,12 +16,12 @@
 
 ## Compatibility matrix
 
-| Transport | telemost | wbstream | jitsi | salutejazz | vkcalls | mtslink | dion | ktalk |
-|-----------|:--------:|:--------:|:-----:|:----------:|:-------:|:-------:|:----:|:-----:|
-| datachannel | - | ~ | + | + | - | - | - | + |
-| vp8channel | + | + | + | - | + | + | + | - |
-| seichannel | - | + | + | - | - | - | - | - |
-| videochannel | + | + | + | - | - | - | - | - |
+| Transport | telemost | wbstream | jitsi | salutejazz | vkcalls | mtslink | dion | ktalk | bitrix24 |
+|-----------|:--------:|:--------:|:-----:|:----------:|:-------:|:-------:|:----:|:-----:|:--------:|
+| datachannel | - | ~ | + | + | - | - | - | + | + |
+| vp8channel | + | + | + | - | + | + | + | - | - |
+| seichannel | - | + | + | - | - | - | - | - | - |
+| videochannel | + | + | + | - | - | - | - | - | - |
 
 `mtslink` carries vp8channel alone, and not as VP8: MTS Link's SFU relays no
 data between guests and forwards VP9 and H264 only, so the transport dresses
@@ -37,6 +37,12 @@ connections through it break for a few seconds then.
 space's own guest-session API, and the bridge's data channel is the lane, as
 for `jitsi`; the video transports refuse it. A guest session is short-lived,
 so the engine asks for a new one before every rejoin.
+
+`bitrix24` carries datachannel alone: bytes ride the data channels of the media
+server, addressed to one participant each, and no video is published. The server
+is the call's host; while it is away the guests wait for it, and every end of a
+call is a fresh join. A network that blocks UDP cannot use it: the service has no
+TURN over TLS on port 443.
 
 
 `salutejazz` carries bytes on the room's data channels only: it exchanges no

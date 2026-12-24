@@ -38,7 +38,7 @@ const minBase64Form = 8
 // leave the rest of its room URL behind and a placeholder is never scrubbed
 // again.
 func Scrub(text string, secrets ...string) string {
-	text = scrubTalk(text)
+	text = scrubTalk(scrubBitrix24(text))
 	// ai-generated: each secret's base64 forms join the secret itself.
 	type form struct{ old, placeholder string }
 	forms := make([]form, 0, 7*len(secrets))
@@ -61,6 +61,29 @@ func Scrub(text string, secrets ...string) string {
 		pairs = append(pairs, f.old, f.placeholder)
 	}
 	return strings.NewReplacer(pairs...).Replace(text)
+}
+
+// bitrix24Patterns are what a Bitrix24 session leaves in a log whatever the
+// run knows: the join data, a token, a portal host, a conference path and the
+// pair key's header. The two-part zones stand first, or "com" would leave
+// ".br" behind.
+//
+// ai-generated: these patterns.
+var bitrix24Patterns = []talkPattern{ //nolint:gochecknoglobals // compiled once
+	{regexp.MustCompile(`roomData=[^&\s"'<>]+`), placeholderRoom},
+	{regexp.MustCompile(`"roomData"\s*:\s*"[^"]*"`), placeholderRoom},
+	{regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`), placeholderRoom},
+	{regexp.MustCompile(`(?i)[a-z0-9-]+\.bitrix24\.(com\.br|com\.tr|ru|by|kz|com|de|eu|es|fr|it|pl|uk|in)\b`),
+		placeholderRoom},
+	{regexp.MustCompile(`/video/[A-Za-z0-9]{4,32}`), placeholderRoom},
+	{regexp.MustCompile(`(?i)(x-olcrtc-pair-key:\s*)[0-9a-f]{32}`), "${1}" + placeholderRoom},
+}
+
+func scrubBitrix24(text string) string {
+	for _, p := range bitrix24Patterns {
+		text = p.re.ReplaceAllString(text, p.replacement)
+	}
+	return text
 }
 
 // talkPattern is a shape a Kontur Talk session leaves in a log whatever the

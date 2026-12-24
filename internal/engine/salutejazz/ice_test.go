@@ -7,6 +7,7 @@ import (
 	"github.com/pion/webrtc/v4"
 
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
+	"github.com/openlibrecommunity/olcrtc/internal/engine/lkdata"
 )
 
 // TestEveryTrickledCandidateCarriesItsUfrag pins what the capture shows: all
@@ -74,7 +75,7 @@ func TestTheUfragIsReadOffTheLocalDescription(t *testing.T) {
 	}
 
 	ordered := true
-	if _, err = pc.CreateDataChannel(labelReliable, &webrtc.DataChannelInit{Ordered: &ordered}); err != nil {
+	if _, err = pc.CreateDataChannel(lkdata.LabelReliable, &webrtc.DataChannelInit{Ordered: &ordered}); err != nil {
 		t.Fatal(err)
 	}
 	offer, err := pc.CreateOffer(nil)

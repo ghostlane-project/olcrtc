@@ -1,4 +1,4 @@
-package salutejazz
+package lkdata
 
 import (
 	"bytes"
@@ -13,10 +13,10 @@ import (
 // big-endian and the advertised window big-endian, which version 1 fills with
 // the window it keeps.
 func TestAWindowFrameIsItsFourteenBytes(t *testing.T) {
-	if windowTopic != "olcrtc.win" {
-		t.Fatalf("window frames go under %q, the other end reads %q", windowTopic, "olcrtc.win")
+	if WindowTopic != "olcrtc.win" {
+		t.Fatalf("window frames go under %q, the other end reads %q", WindowTopic, "olcrtc.win")
 	}
-	got := windowFrame{kind: windowMark, counter: 0x0102030405060708}.encode()
+	got := WindowFrame{Kind: WindowMark, Counter: 0x0102030405060708}.Encode()
 	want := []byte{
 		1,                      // version
 		1,                      // mark
@@ -26,30 +26,30 @@ func TestAWindowFrameIsItsFourteenBytes(t *testing.T) {
 	if !bytes.Equal(got, want) {
 		t.Fatalf("mark = % x, want % x", got, want)
 	}
-	if echo := (windowFrame{kind: windowEcho, counter: 1}).encode(); echo[1] != 2 || len(echo) != len(want) {
+	if echo := (WindowFrame{Kind: WindowEcho, Counter: 1}).Encode(); echo[1] != 2 || len(echo) != len(want) {
 		t.Fatalf("echo = % x, want kind 2 in %d bytes", echo, len(want))
 	}
-	if relayWindow != 192<<10 {
-		t.Fatalf("the advertised window is %d, the layout above says 192 KiB", relayWindow)
+	if RelayWindow != 192<<10 {
+		t.Fatalf("the advertised window is %d, the layout above says 192 KiB", RelayWindow)
 	}
 }
 
-// TestAWindowFrameRoundTrips reads back what encode writes, for both kinds
+// TestAWindowFrameRoundTrips reads back what Encode writes, for both kinds
 // and the counts at either end of the range. The advertised window is
 // reserved for fan-in budgeting: a version 1 reader takes a frame whatever
 // it says and does nothing with it.
 func TestAWindowFrameRoundTrips(t *testing.T) {
-	for _, kind := range []byte{windowMark, windowEcho} {
-		for _, counter := range []uint64{0, 1, relayWindow, math.MaxUint64} {
-			sent := windowFrame{kind: kind, counter: counter}
-			wire := sent.encode()
-			got, ok := parseWindowFrame(wire)
+	for _, kind := range []byte{WindowMark, WindowEcho} {
+		for _, counter := range []uint64{0, 1, RelayWindow, math.MaxUint64} {
+			sent := WindowFrame{Kind: kind, Counter: counter}
+			wire := sent.Encode()
+			got, ok := ParseWindowFrame(wire)
 			if !ok || got != sent {
 				t.Fatalf("kind %d counter %d: read back %+v, %v", kind, counter, got, ok)
 			}
 			other := bytes.Clone(wire)
 			copy(other[10:], []byte{0xff, 0xff, 0xff, 0xff})
-			if got, ok := parseWindowFrame(other); !ok || got != sent {
+			if got, ok := ParseWindowFrame(other); !ok || got != sent {
 				t.Fatalf("kind %d counter %d: another advertised window read as %+v, %v", kind, counter, got, ok)
 			}
 		}
@@ -61,7 +61,7 @@ func TestAWindowFrameRoundTrips(t *testing.T) {
 // under the window's topic is never the tunnel's either way; refusing it only
 // means the window does nothing with it.
 func TestWhatIsNotAVersionOneFrameIsNotRead(t *testing.T) {
-	good := windowFrame{kind: windowEcho, counter: 42}.encode()
+	good := WindowFrame{Kind: WindowEcho, Counter: 42}.Encode()
 	with := func(at int, value byte) []byte {
 		frame := bytes.Clone(good)
 		frame[at] = value
@@ -77,7 +77,7 @@ func TestWhatIsNotAVersionOneFrameIsNotRead(t *testing.T) {
 		"empty":        nil,
 		"version only": {1},
 	} {
-		if got, ok := parseWindowFrame(frame); ok {
+		if got, ok := ParseWindowFrame(frame); ok {
 			t.Fatalf("%s: read as %+v", name, got)
 		}
 	}

@@ -52,9 +52,10 @@ func scenario(t *testing.T, id string) Scenario {
 	return Scenario{}
 }
 
-func TestTheNineScenariosAreRegistered(t *testing.T) {
+func TestTheScenariosAreRegistered(t *testing.T) {
 	want := []string{"S0 connect", "S1 idle burst", "S2 download saturation", "S3 upload saturation",
-		"S4 quiet after load", "S5 resolver burst", "S6 late server bridge", "S7 phone memory", "S8 relay path"}
+		"S4 quiet after load", "S5 resolver burst", "S6 late server bridge", "S7 phone memory", "S8 relay path",
+		"S9 host leaves and returns", "S10 ten guests"}
 	got := make([]string, 0, len(want))
 	for _, s := range Scenarios() {
 		if s.Applies == nil || s.Run == nil {

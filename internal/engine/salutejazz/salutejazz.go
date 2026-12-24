@@ -21,7 +21,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,6 +30,7 @@ import (
 	"github.com/pion/webrtc/v4"
 
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
+	"github.com/openlibrecommunity/olcrtc/internal/engine/lkdata"
 	"github.com/openlibrecommunity/olcrtc/internal/logger"
 	"github.com/openlibrecommunity/olcrtc/internal/protect"
 	"github.com/openlibrecommunity/olcrtc/internal/relaywin"
@@ -68,10 +68,6 @@ const (
 	// offers the subscriber; the client offers the publisher.
 	targetSubscriber = "SUBSCRIBER"
 	targetPublisher  = "PUBLISHER"
-
-	// The data channel labels LiveKit uses on both peer connections.
-	labelReliable = "_reliable"
-	labelLossy    = "_lossy"
 
 	// The two description types a session description carries.
 	sdpTypeOffer  = "offer"
@@ -176,11 +172,15 @@ type generation struct {
 	wsMu sync.Mutex
 	ws   *websocket.Conn
 
-	// identity is this participant's id and group the LiveKit room name
-	// behind the room code. Both come from this generation's join-response:
-	// a rejoin has neither until the connector answers it again.
-	identity atomic.Pointer[string]
-	group    atomic.Pointer[string]
+	// plane is the attempt's data half: its channels, its roster, its relay
+	// windows and this participant's id. done is the signal the plane ends
+	// on (setPlane).
+	plane *lkdata.Plane
+
+	// group is the LiveKit room name behind the room code. It and this
+	// participant's id come from this generation's join-response: a rejoin
+	// has neither until the connector answers it again.
+	group atomic.Pointer[string]
 
 	// joinReqID is the requestId this attempt's join went out under. The
 	// connector answers a frame under the id that frame carried, so this is
@@ -188,9 +188,7 @@ type generation struct {
 	// refusing it - from a reply to anything else.
 	joinReqID atomic.Pointer[string]
 
-	subPC, pubPC     atomic.Pointer[webrtc.PeerConnection]
-	subRel, subLossy atomic.Pointer[webrtc.DataChannel]
-	pubRel, pubLossy atomic.Pointer[webrtc.DataChannel]
+	subPC, pubPC atomic.Pointer[webrtc.PeerConnection]
 
 	subConnected atomic.Bool
 	pubConnected atomic.Bool
@@ -201,26 +199,6 @@ type generation struct {
 	iceMu   sync.Mutex
 	servers []webrtc.ICEServer
 	pending map[string][]webrtc.ICECandidateInit
-
-	// peersMu owns peers, the identity -> sid map the room's frames
-	// maintain for everyone else in it. It is a read-write lock because the
-	// reads outnumber the writes by the packet: every relayed packet asks
-	// whether it is from someone the roster already names (notePeer), and
-	// almost every one of them is. left is every identity the room has
-	// reported gone during this attempt: the SFU hands every connection
-	// fresh participant ids, so one that has left never comes back under
-	// this attempt, and what still arrives from it - a slow leg delivers a
-	// participant's last frames long after the connector has reported it
-	// gone - does not put it back in the roster.
-	peersMu sync.RWMutex
-	peers   map[string]string
-	left    map[string]struct{}
-
-	// confirmed is the one remote identity the tunnel handshake has
-	// authenticated, and it belongs to this connection attempt: the SFU
-	// hands every connection fresh participant ids, so a rejoin starts
-	// without a binding. See Session.ConfirmPeer.
-	confirmed atomic.Pointer[string]
 
 	// pcMu serialises publishing a peer connection against taking both of
 	// them away, the same discipline wsMu gives the socket.
@@ -234,45 +212,27 @@ type generation struct {
 	pongMu      sync.Mutex
 	pongWaiters map[int64]chan struct{}
 	rtt         atomic.Int64
-
-	// windowMu owns window, the channel a sender parked on the reliable
-	// publisher lane waits on. It is closed and replaced every time the lane
-	// drains back under its mark, which is how one drain releases all of
-	// them. See Session.awaitSendWindow.
-	windowMu sync.Mutex
-	window   chan struct{}
-
-	// lossyDrops counts the datagrams this attempt threw away because the
-	// lossy lane, or their destination's relay window, was over its budget.
-	lossyDrops atomic.Uint64
-
-	// win is the relay window toward every destination this attempt sends
-	// to, and relayMu owns relayPeers, what the window's wire knows of each
-	// of them (relaySeq numbers them for the log). All of it belongs to the
-	// attempt: the SFU hands every connection fresh participant ids, so a
-	// window kept under the last attempt's names nobody under this one. See
-	// window.go.
-	win        *relaywin.Windows
-	relayMu    sync.Mutex
-	relayPeers map[string]*relayPeer
-	relaySeq   int
 }
 
 func newGeneration(api *webrtc.API) *generation {
-	return &generation{
+	g := &generation{
 		api:         api,
-		done:        make(chan struct{}),
 		subReady:    make(chan struct{}),
 		pubReady:    make(chan struct{}),
 		answer:      make(chan string, 1),
 		pending:     make(map[string][]webrtc.ICECandidateInit),
-		peers:       make(map[string]string),
-		left:        make(map[string]struct{}),
-		window:      make(chan struct{}),
 		pongWaiters: make(map[int64]chan struct{}),
-		win:         relaywin.New(defaultRelayTiming()),
-		relayPeers:  make(map[string]*relayPeer),
 	}
+	g.setPlane(lkdata.NewPlane(lkdata.DefaultRelayTiming()))
+	return g
+}
+
+// setPlane gives the attempt its data half. The two end on one signal. It is
+// called before anything can see the attempt.
+//
+// ai-generated: setPlane.
+func (g *generation) setPlane(p *lkdata.Plane) {
+	g.plane, g.done = p, p.Signal()
 }
 
 // publishPC hands a freshly built peer connection to the generation. A
@@ -319,63 +279,23 @@ func (g *generation) groupID() string { return loadString(&g.group) }
 
 func (g *generation) joinRequestID() string { return loadString(&g.joinReqID) }
 
-func (g *generation) localIdentity() string { return loadString(&g.identity) }
+func (g *generation) localIdentity() string { return g.plane.Local() }
 
-// remoteIdentities is everyone else the room has reported, sorted so a
-// caller sees a stable list.
-func (g *generation) remoteIdentities() []string {
-	g.peersMu.RLock()
-	defer g.peersMu.RUnlock()
-	out := make([]string, 0, len(g.peers))
-	for identity := range g.peers {
-		out = append(out, identity)
-	}
-	slices.Sort(out)
-	return out
-}
+func (g *generation) remoteIdentities() []string { return g.plane.RemoteIdentities() }
 
-// applyParticipants folds one roster - rtc:join's otherParticipants, or an
-// rtc:participants:update - into the identity map: a participant that has
-// left is dropped, and this session is never its own peer. A participant that
-// has left takes its relay window with it, as participant-left does, and a
-// roster that names it again later is stale: it stays gone.
-func (g *generation) applyParticipants(list []participant) {
-	local := g.localIdentity()
-	var gone []string
-	g.peersMu.Lock()
-	for _, peer := range list {
-		if peer.Identity == "" || peer.Identity == local {
-			continue
-		}
-		if peer.State == participantDisconnected {
-			g.departLocked(peer.Identity)
-			gone = append(gone, peer.Identity)
-			continue
-		}
-		if _, departed := g.left[peer.Identity]; departed {
-			continue
-		}
-		g.peers[peer.Identity] = peer.SID
-	}
-	g.peersMu.Unlock()
-	for _, identity := range gone {
-		g.forgetRelayPeer(identity)
-	}
-}
+func (g *generation) applyParticipants(list []participant) { g.plane.ApplyParticipants(list) }
 
 // Session is the SaluteJazz engine handle.
 type Session struct {
 	engine.Reconnector
+	// Lanes is the data half: the two lanes, the peer binding and the relay
+	// window, over the live attempt's plane.
+	lkdata.Lanes
 
 	name     string
 	resolver protect.Lookup
 	pion     engine.PionSession // ai-generated: replaces dtlsProfile (net.ice_local_ip)
 	refresh  func(ctx context.Context) (engine.Credentials, error)
-
-	onData         func([]byte)
-	onPeerData     func(peerID string, data []byte)
-	onDatagram     func([]byte)
-	onPeerDatagram func(peerID string, data []byte)
 
 	// credMu guards the credentials a reconnect replaces under a live
 	// session.
@@ -385,13 +305,6 @@ type Session struct {
 	pass         string
 
 	cur atomic.Pointer[generation]
-
-	// server is the identity the last handshake this session completed
-	// confirmed. It is kept here and not on the attempt, where the binding
-	// is: the binding is dropped before every handshake the client retries
-	// (ResetPeer) and does not survive a rejoin, and PeerSeen asks about the
-	// server across both. See PeerSeen.
-	server atomic.Pointer[string]
 
 	// joinTimeout and pingInterval are the two paces a test shortens: how
 	// long a join may take, and how often the keepalive fires.
@@ -451,22 +364,19 @@ func New(_ context.Context, cfg engine.Config) (engine.Session, error) {
 	}
 
 	s := &Session{
-		name:           cfg.Name,
-		resolver:       cfg.Resolver,
-		pion:           cfg.Pion(), // ai-generated (net.ice_local_ip)
-		refresh:        cfg.Refresh,
-		onData:         cfg.OnData,
-		onPeerData:     cfg.OnPeerData,
-		onDatagram:     cfg.OnDatagram,
-		onPeerDatagram: cfg.OnPeerDatagram,
-		connectorURL:   cfg.URL,
-		room:           room,
-		pass:           cfg.Token,
-		joinTimeout:    joinTimeout,
-		pingInterval:   pingInterval,
-		relayTiming:    defaultRelayTiming(),
-		closeCh:        make(chan struct{}),
+		name:         cfg.Name,
+		resolver:     cfg.Resolver,
+		pion:         cfg.Pion(), // ai-generated (net.ice_local_ip)
+		refresh:      cfg.Refresh,
+		connectorURL: cfg.URL,
+		room:         room,
+		pass:         cfg.Token,
+		joinTimeout:  joinTimeout,
+		pingInterval: pingInterval,
+		relayTiming:  lkdata.DefaultRelayTiming(),
+		closeCh:      make(chan struct{}),
 	}
+	s.initLanes(cfg)
 	s.Configure(engine.ReconnectorConfig{
 		MaxAttempts: maxReconnects,
 		Reconnect:   s.reconnect,
@@ -488,7 +398,7 @@ func (s *Session) Connect(ctx context.Context) error {
 		return err
 	}
 	gen := newGeneration(api)
-	gen.win = relaywin.New(s.relayTiming)
+	gen.setPlane(lkdata.NewPlane(s.relayTiming))
 	if s.beforePublish != nil {
 		s.beforePublish()
 	}
@@ -633,8 +543,7 @@ func (s *Session) terminate() *generation {
 // new attempt starts with windows of its own.
 func (s *Session) teardown(gen *generation) {
 	gen.closeOnce.Do(func() {
-		engine.CloseSignal(gen.done)
-		gen.win.ResetAll()
+		gen.plane.End()
 		gen.closeSocket()
 		closePeerConnections(gen)
 	})
@@ -908,10 +817,6 @@ func loadString(p *atomic.Pointer[string]) string {
 func storeString(p *atomic.Pointer[string], value string) {
 	p.Store(&value)
 }
-
-// participantDisconnected is the state rtc:participants:update reports for
-// someone who has left.
-const participantDisconnected = "DISCONNECTED"
 
 // goLaunch starts a tracked goroutine unless Close has started waiting.
 func (s *Session) goLaunch(fn func()) {

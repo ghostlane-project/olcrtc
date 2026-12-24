@@ -247,3 +247,15 @@ func TestKtalkSecretsNameTheHostTheLabelAndTheRoom(t *testing.T) {
 		}
 	}
 }
+
+// ai-generated: a Bitrix24 room names its portal, the portal's label and the
+// alias, each of which a log may carry alone.
+func TestBitrix24SecretsNameTheHostTheLabelAndTheAlias(t *testing.T) {
+	const link = "https://acme.bitrix24.ru/video/abcd1234"
+	got := Endpoint{Provider: "bitrix24", Room: link}.Secrets()
+	for _, want := range []string{link, "acme.bitrix24.ru", "acme", "abcd1234"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("Secrets = %q lack %q", got, want)
+		}
+	}
+}

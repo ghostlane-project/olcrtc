@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
+	"github.com/openlibrecommunity/olcrtc/internal/engine/lkdata"
 )
 
 // TestJoinConfigOfferAnswerPing walks the whole join handshake against the
@@ -91,7 +92,7 @@ func TestPublisherPeerConnectionNegotiates(t *testing.T) {
 		return sess.subscriberConnected() && sess.publisherConnected()
 	})
 	waitFor(t, 5*time.Second, "both publisher channels open", func() bool {
-		return channelOpen(sess, labelReliable) && channelOpen(sess, labelLossy)
+		return channelOpen(sess, lkdata.LabelReliable) && channelOpen(sess, lkdata.LabelLossy)
 	})
 	if !sess.SubscriberCanSend() || !sess.CanSend() {
 		t.Fatalf("session not ready: subscriber=%v publisher=%v", sess.SubscriberCanSend(), sess.CanSend())
@@ -362,7 +363,7 @@ func redactPassword(frame string) string {
 }
 
 func channelOpen(s *Session, label string) bool {
-	dc := s.publisherChannel(label == labelReliable)
+	dc := s.publisherChannel(label == lkdata.LabelReliable)
 	return dc != nil && dc.ReadyState().String() == "open"
 }
 
@@ -648,11 +649,11 @@ func TestPeerBindingBelongsToTheConnectionAttempt(t *testing.T) {
 	if err := sess.ConfirmPeer(peer.localIdentity()); err != nil {
 		t.Fatal(err)
 	}
-	if bound := loadString(&sess.current().confirmed); bound != peer.localIdentity() {
+	if bound := sess.current().plane.Confirmed(); bound != peer.localIdentity() {
 		t.Fatalf("bound to %q, want %q", bound, peer.localIdentity())
 	}
 	sess.ResetPeer()
-	if bound := loadString(&sess.current().confirmed); bound != "" {
+	if bound := sess.current().plane.Confirmed(); bound != "" {
 		t.Fatalf("ResetPeer left %q bound", bound)
 	}
 
@@ -671,7 +672,7 @@ func TestPeerBindingBelongsToTheConnectionAttempt(t *testing.T) {
 	if err := sess.reconnect(context.Background()); err != nil {
 		t.Fatalf("reconnect: %v (fake: %s)", err, fake.lastError())
 	}
-	if bound := loadString(&sess.current().confirmed); bound != "" {
+	if bound := sess.current().plane.Confirmed(); bound != "" {
 		t.Fatalf("the rejoin kept the binding %q", bound)
 	}
 	if failure := fake.lastError(); failure != "" {
@@ -739,7 +740,7 @@ func TestSenderIdentityReadsEveryStampLiveKitUses(t *testing.T) {
 		{"anonymous", &livekit.DataPacket{Value: &livekit.DataPacket_User{
 			User: &livekit.UserPacket{}}}, "", false},
 	} {
-		got, byIdentity := senderIdentity(tc.packet)
+		got, byIdentity := lkdata.SenderIdentity(tc.packet)
 		if got != tc.want {
 			t.Fatalf("%s: sender = %q, want %q", tc.name, got, tc.want)
 		}
@@ -823,7 +824,7 @@ func TestLanesAgreeWithTheGenerationTheyBelongTo(t *testing.T) {
 func TestOurOwnPacketIsNotDeliveredBack(t *testing.T) {
 	sess, in := newCallbackSession(t)
 	gen := newGeneration(nil)
-	storeString(&gen.identity, "self")
+	gen.plane.SetLocal("self")
 
 	sess.handleDataPacket(gen, userPacket(t, "self", "", []byte("mine")))
 	sess.handleDataPacket(gen, userPacket(t, "other", "", []byte("theirs")))
@@ -849,7 +850,7 @@ func TestOurOwnPacketIsNotDeliveredBack(t *testing.T) {
 func TestASidIsNotARosterEntry(t *testing.T) {
 	sess, in := newCallbackSession(t)
 	gen := newGeneration(nil)
-	storeString(&gen.identity, "self")
+	gen.plane.SetLocal("self")
 
 	sess.handleDataPacket(gen, sidPacket(t, "PA_unnamed", []byte("payload")))
 

@@ -9,6 +9,7 @@ import (
 	"github.com/pion/webrtc/v4"
 
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
+	"github.com/openlibrecommunity/olcrtc/internal/engine/lkdata"
 	"github.com/openlibrecommunity/olcrtc/internal/logger"
 	"github.com/openlibrecommunity/olcrtc/internal/protect"
 )
@@ -162,18 +163,18 @@ func (s *Session) startPublisher(gen *generation) error {
 	}
 
 	ordered := true
-	reliable, err := pc.CreateDataChannel(labelReliable, &webrtc.DataChannelInit{Ordered: &ordered})
+	reliable, err := pc.CreateDataChannel(lkdata.LabelReliable, &webrtc.DataChannelInit{Ordered: &ordered})
 	if err != nil {
-		return fmt.Errorf("salutejazz create %s channel: %w", labelReliable, err)
+		return fmt.Errorf("salutejazz create %s channel: %w", lkdata.LabelReliable, err)
 	}
 	s.wireChannel(gen, reliable, true)
 
 	var noRetransmits uint16
-	lossy, err := pc.CreateDataChannel(labelLossy, &webrtc.DataChannelInit{
+	lossy, err := pc.CreateDataChannel(lkdata.LabelLossy, &webrtc.DataChannelInit{
 		Ordered: &ordered, MaxRetransmits: &noRetransmits,
 	})
 	if err != nil {
-		return fmt.Errorf("salutejazz create %s channel: %w", labelLossy, err)
+		return fmt.Errorf("salutejazz create %s channel: %w", lkdata.LabelLossy, err)
 	}
 	s.wireChannel(gen, lossy, true)
 
@@ -216,35 +217,17 @@ func (s *Session) awaitPublisherAnswer(gen *generation, pc *webrtc.PeerConnectio
 // as ready once the reliable one opens. This is the seam between negotiation
 // and data: the byte stream sends on the publisher's channels, and only the
 // subscriber's carry what the SFU relays back, so only those get a receive
-// path (see data.go).
+// path (see lkdata).
 func (s *Session) wireChannel(gen *generation, dc *webrtc.DataChannel, publisher bool) {
 	label := dc.Label()
-	switch {
-	case publisher && label == labelReliable:
-		gen.pubRel.Store(dc)
-		// The wake for a sender parked over the high-water mark. The
-		// threshold is the mark itself, so the callback fires exactly as the
-		// queue falls back through it, which is when a parked sender may
-		// write again. pion keeps both until the channel opens and applies
-		// them then, so arming them here is enough.
-		dc.SetBufferedAmountLowThreshold(bufferHighWaterMark)
-		dc.OnBufferedAmountLow(gen.openSendWindow)
-	case publisher && label == labelLossy:
-		gen.pubLossy.Store(dc)
-	case label == labelReliable:
-		gen.subRel.Store(dc)
-	case label == labelLossy:
-		gen.subLossy.Store(dc)
-	default:
+	if label != lkdata.LabelReliable && label != lkdata.LabelLossy {
 		logger.Debugf("salutejazz: unexpected channel %q", label)
 		return
 	}
-	if !publisher {
-		s.receiveOn(gen, dc)
-	}
+	s.Wire(gen.plane, publisher, label == lkdata.LabelReliable, dc)
 	dc.OnOpen(func() {
 		logger.Debugf("salutejazz: channel %q open (publisher=%v)", label, publisher)
-		if label != labelReliable {
+		if label != lkdata.LabelReliable {
 			return
 		}
 		if publisher {

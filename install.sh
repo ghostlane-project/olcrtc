@@ -13,7 +13,7 @@ umask 077
 # The default names the release this script belongs to (the tag cut from the
 # commit that holds it), so a copy fetched or cloned at a release builds that
 # same release. Override with OLCRTC_REF=<tag-or-branch> or --branch=<ref>.
-OLCRTC_REF="${OLCRTC_REF:-v0.19.0}"
+OLCRTC_REF="${OLCRTC_REF:-v0.20.0}"
 BRANCH="$OLCRTC_REF"
 NO_CACHE=0
 

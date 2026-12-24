@@ -4,16 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/pion/webrtc/v4"
 
+	"github.com/openlibrecommunity/olcrtc/internal/engine"
 	"github.com/openlibrecommunity/olcrtc/internal/logger"
 	"github.com/openlibrecommunity/olcrtc/internal/testhooks"
 )
@@ -33,12 +32,9 @@ const relaySCTPDeadline = 5 * time.Second
 
 // RelayPairLog is the line (after "jitsi: ") a session writes when ICE
 // connected over a relay pair. The gate reads it.
-const RelayPairLog = "ICE connected over a relay pair"
+const RelayPairLog = engine.RelayPairLog
 
-const (
-	directPairLog = "ICE connected over a direct pair"
-	tlsPort443    = "443"
-)
+const directPairLog = engine.DirectPairLog
 
 // turnRotation chooses the one TURN host an attempt offers. skipped is never
 // pruned: a host stays skipped when a later list leaves it out, and comes back
@@ -53,21 +49,8 @@ type turnRotation struct {
 // turnURLHost is the host of a turn: or turns: URL, lowercased; "" for any
 // other URL.
 func turnURLHost(u string) string {
-	host, _ := turnURLHostPort(u)
+	host, _ := engine.TURNURLHostPort(u)
 	return host
-}
-
-func turnURLHostPort(u string) (string, string) {
-	scheme, rest, ok := strings.Cut(u, ":")
-	if !ok || (!strings.EqualFold(scheme, "turn") && !strings.EqualFold(scheme, "turns")) {
-		return "", ""
-	}
-	rest, _, _ = strings.Cut(rest, "?")
-	host, port, err := net.SplitHostPort(rest)
-	if err != nil {
-		return strings.ToLower(rest), ""
-	}
-	return strings.ToLower(host), port
 }
 
 // offer keeps every non-TURN URL and the TURN URLs of one host: the first, in
@@ -157,29 +140,6 @@ func (r *turnRotation) skippedHosts() []string {
 	return out
 }
 
-// turnsOn443Only keeps only the turns:<host>:443 URLs, whatever their
-// transport, and drops every server left with none.
-func turnsOn443Only(in []webrtc.ICEServer) []webrtc.ICEServer {
-	out := make([]webrtc.ICEServer, 0, len(in))
-	for _, srv := range in {
-		var urls []string
-		for _, u := range srv.URLs {
-			if !strings.HasPrefix(strings.ToLower(u), "turns:") {
-				continue
-			}
-			if _, port := turnURLHostPort(u); port == tlsPort443 {
-				urls = append(urls, u)
-			}
-		}
-		if len(urls) == 0 {
-			continue
-		}
-		srv.URLs = urls
-		out = append(out, srv)
-	}
-	return out
-}
-
 // iceConfig applies the session's ICE policy to the library's configuration:
 // the test hook's relay-only turns:443 servers (any session), then, for a
 // signal session only, the rotation's one TURN host, returned with the
@@ -187,7 +147,7 @@ func turnsOn443Only(in []webrtc.ICEServer) []webrtc.ICEServer {
 // session's servers are otherwise untouched.
 func (s *Session) iceConfig(c webrtc.Configuration) (webrtc.Configuration, string) {
 	if testhooks.ICERelayTURNS443() {
-		c.ICEServers = turnsOn443Only(c.ICEServers)
+		c.ICEServers = engine.TURNSOn443Only(c.ICEServers)
 		c.ICETransportPolicy = webrtc.ICETransportPolicyRelay
 	}
 	host := ""

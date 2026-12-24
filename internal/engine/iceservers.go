@@ -190,3 +190,41 @@ func iceTransport(scheme, rawQuery string) (string, bool) {
 		return "", false
 	}
 }
+
+// TURNURLHostPort is the host, lowercased, and the port of a turn: or turns:
+// URL; "" for any other URL, and no port when the URL names none.
+func TURNURLHostPort(u string) (string, string) {
+	scheme, rest, ok := strings.Cut(u, ":")
+	if !ok || (!strings.EqualFold(scheme, schemeTURN) && !strings.EqualFold(scheme, schemeTURNS)) {
+		return "", ""
+	}
+	rest, _, _ = strings.Cut(rest, "?")
+	host, port, err := net.SplitHostPort(rest)
+	if err != nil {
+		return strings.ToLower(rest), ""
+	}
+	return strings.ToLower(host), port
+}
+
+// TURNSOn443Only keeps only the turns:<host>:443 URLs, whatever their
+// transport, and drops every server left with none.
+func TURNSOn443Only(in []webrtc.ICEServer) []webrtc.ICEServer {
+	out := make([]webrtc.ICEServer, 0, len(in))
+	for _, srv := range in {
+		var urls []string
+		for _, u := range srv.URLs {
+			if !strings.HasPrefix(strings.ToLower(u), schemeTURNS+":") {
+				continue
+			}
+			if _, port := TURNURLHostPort(u); port == "443" {
+				urls = append(urls, u)
+			}
+		}
+		if len(urls) == 0 {
+			continue
+		}
+		srv.URLs = urls
+		out = append(out, srv)
+	}
+	return out
+}

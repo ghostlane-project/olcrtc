@@ -135,48 +135,67 @@ func Debugf(format string, v ...any) {
 }
 
 // PionLoggerFactory implements a dummy logger factory for pion.
-type PionLoggerFactory struct{}
+type PionLoggerFactory struct {
+	mask func(string) string
+}
 
 // NewPionLoggerFactory creates a new PionLoggerFactory.
 func NewPionLoggerFactory() logging.LoggerFactory {
 	return &PionLoggerFactory{}
 }
 
+// NewMaskedPionLoggerFactory is NewPionLoggerFactory with every line put
+// through mask before it is written.
+//
+// ai-generated: NewMaskedPionLoggerFactory and the mask.
+func NewMaskedPionLoggerFactory(mask func(string) string) logging.LoggerFactory {
+	return &PionLoggerFactory{mask: mask}
+}
+
 // NewLogger creates a new logger for the given scope.
 func (f *PionLoggerFactory) NewLogger(scope string) logging.LeveledLogger {
-	return &PionLeveledLogger{scope: scope}
+	return &PionLeveledLogger{scope: scope, mask: f.mask}
 }
 
 // PionLeveledLogger implements a leveled logger that redirects to the standard log package.
 type PionLeveledLogger struct {
 	scope string
+	mask  func(string) string
+}
+
+// write puts one line out, masked.
+func (l *PionLeveledLogger) write(level, msg string) {
+	if l.mask != nil {
+		msg = l.mask(msg)
+	}
+	log.Printf("[%s] %s: %s", l.scope, level, msg)
 }
 
 // Trace logs a trace message.
 func (l *PionLeveledLogger) Trace(msg string) {
 	if verboseEnabled.Load() {
-		log.Printf("[%s] TRACE: %s", l.scope, msg)
+		l.write("TRACE", msg)
 	}
 }
 
 // Tracef logs a formatted trace message.
 func (l *PionLeveledLogger) Tracef(format string, args ...any) {
 	if verboseEnabled.Load() {
-		log.Printf("[%s] TRACE: %s", l.scope, fmt.Sprintf(format, args...))
+		l.write("TRACE", fmt.Sprintf(format, args...))
 	}
 }
 
 // Debug logs a debug message.
 func (l *PionLeveledLogger) Debug(msg string) {
 	if verboseEnabled.Load() {
-		log.Printf("[%s] DEBUG: %s", l.scope, msg)
+		l.write("DEBUG", msg)
 	}
 }
 
 // Debugf logs a formatted debug message.
 func (l *PionLeveledLogger) Debugf(format string, args ...any) {
 	if verboseEnabled.Load() {
-		log.Printf("[%s] DEBUG: %s", l.scope, fmt.Sprintf(format, args...))
+		l.write("DEBUG", fmt.Sprintf(format, args...))
 	}
 }
 
@@ -185,7 +204,7 @@ func (l *PionLeveledLogger) Info(msg string) {
 	if shouldDropPionLog(l.scope, msg) {
 		return
 	}
-	log.Printf("[%s] INFO: %s", l.scope, msg)
+	l.write("INFO", msg)
 }
 
 // Infof logs a formatted info message.
@@ -194,7 +213,7 @@ func (l *PionLeveledLogger) Infof(format string, args ...any) {
 	if shouldDropPionLog(l.scope, msg) {
 		return
 	}
-	log.Printf("[%s] INFO: %s", l.scope, msg)
+	l.write("INFO", msg)
 }
 
 // Warn logs a warning message.
@@ -202,7 +221,7 @@ func (l *PionLeveledLogger) Warn(msg string) {
 	if shouldDropPionLog(l.scope, msg) {
 		return
 	}
-	log.Printf("[%s] WARN: %s", l.scope, msg)
+	l.write("WARN", msg)
 }
 
 // Warnf logs a formatted warning message.
@@ -211,7 +230,7 @@ func (l *PionLeveledLogger) Warnf(format string, args ...any) {
 	if shouldDropPionLog(l.scope, msg) {
 		return
 	}
-	log.Printf("[%s] WARN: %s", l.scope, msg)
+	l.write("WARN", msg)
 }
 
 // Error logs an error message.
@@ -219,7 +238,7 @@ func (l *PionLeveledLogger) Error(msg string) {
 	if shouldDropPionLog(l.scope, msg) {
 		return
 	}
-	log.Printf("[%s] ERROR: %s", l.scope, msg)
+	l.write("ERROR", msg)
 }
 
 // Errorf logs a formatted error message.
@@ -228,7 +247,7 @@ func (l *PionLeveledLogger) Errorf(format string, args ...any) {
 	if shouldDropPionLog(l.scope, msg) {
 		return
 	}
-	log.Printf("[%s] ERROR: %s", l.scope, msg)
+	l.write("ERROR", msg)
 }
 
 func shouldDropPionLog(scope, msg string) bool {

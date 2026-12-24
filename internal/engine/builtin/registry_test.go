@@ -84,3 +84,18 @@ func TestKtalkRegistered(t *testing.T) {
 		t.Errorf("auth.Available() = %v, want it to contain %q", got, "ktalk")
 	}
 }
+
+// ai-generated: this test.
+func TestBitrix24Registered(t *testing.T) {
+	builtin.RegisterDefaults()
+
+	if got := builtin.Available(); !slices.Contains(got, "bitrix24") {
+		t.Errorf("builtin.Available() = %v, want it to contain %q", got, "bitrix24")
+	}
+	if got := auth.Available(); !slices.Contains(got, "bitrix24") {
+		t.Errorf("auth.Available() = %v, want it to contain %q", got, "bitrix24")
+	}
+	if got := engine.Available(); !slices.Contains(got, "bitrix24") {
+		t.Errorf("engine.Available() = %v, want it to contain %q", got, "bitrix24")
+	}
+}

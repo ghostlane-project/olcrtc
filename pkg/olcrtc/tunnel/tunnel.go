@@ -5,6 +5,7 @@ package tunnel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -115,6 +116,10 @@ type Config struct {
 	OnHealth         HealthFunc
 }
 
+// ErrProviderUnsupported is returned for a provider the library server cannot
+// be the server of.
+var ErrProviderUnsupported = errors.New("tunnel: provider not supported")
+
 type runner func(context.Context, server.Config) error
 
 // Server is an embeddable tunnel server.
@@ -131,6 +136,10 @@ func New(cfg Config) *Server {
 
 // Run starts the server and blocks until ctx is canceled or the provider ends.
 func (s *Server) Run(ctx context.Context) error {
+	// It has no pair source, so a bitrix24 server here would only be a guest.
+	if s.cfg.Provider == "bitrix24" {
+		return fmt.Errorf("%w: bitrix24", ErrProviderUnsupported)
+	}
 	if err := s.run(ctx, toServerConfig(s.cfg)); err != nil {
 		return fmt.Errorf("tunnel: %w", err)
 	}

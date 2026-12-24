@@ -173,13 +173,13 @@ func dropped(t *testing.T, sess *Session, payload []byte) {
 	t.Helper()
 	const writes = 32
 	gen := sess.current()
-	before := gen.lossyDrops.Load()
+	before := gen.plane.LossyDrops()
 	for range writes {
 		if err := sess.SendDatagram(payload); err != nil {
 			t.Fatalf("a datagram on a lane over its budget = %v, want it dropped", err)
 		}
 	}
-	if got := gen.lossyDrops.Load() - before; got != writes {
+	if got := gen.plane.LossyDrops() - before; got != writes {
 		t.Fatalf("the lossy lane dropped %d of the %d datagrams written over its mark", got, writes)
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"net/netip"
 	"testing"
 
+	"github.com/openlibrecommunity/olcrtc/internal/auth"
+
 	"github.com/openlibrecommunity/olcrtc/internal/transport"
 )
 
@@ -37,5 +39,13 @@ func TestBuildTransportConfigCarriesTheICELocalIP(t *testing.T) {
 	local := netip.MustParseAddr("192.0.2.10")
 	if got := BuildTransportConfig(LinkConfig{ICELocalIP: local}, LinkRoleConfig{}).ICELocalIP; got != local {
 		t.Fatalf("ICELocalIP = %v, want %v", got, local)
+	}
+}
+
+// ai-generated: the pair source survives the role's config.
+func TestBuildTransportConfigCarriesTheHostPair(t *testing.T) {
+	want := auth.HostPair{URL: "https://coord.example.test/api/v1/agent/olcrtc/bitrix24/pair"}
+	if got := BuildTransportConfig(LinkConfig{HostPair: want}, LinkRoleConfig{}).HostPair; got != want {
+		t.Fatalf("HostPair = %+v, want %+v", got, want)
 	}
 }

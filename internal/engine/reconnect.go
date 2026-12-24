@@ -45,6 +45,9 @@ type ReconnectorConfig struct {
 	OnError       func(error)
 	OnLimit       func(string)
 	LimitReason   string
+	// Backoff is the wait after the n-th failed attempt; nil keeps the
+	// reconnector's own.
+	Backoff func(n int) time.Duration
 	// RouteProbe says whether a socket can be opened right now; nil means
 	// protect.ProbeRoute, which asks the host protector. Set in tests.
 	RouteProbe func() bool
@@ -59,6 +62,7 @@ type Reconnector struct {
 	onError       func(error)
 	onLimit       func(string)
 	limitReason   string
+	backoff       func(int) time.Duration
 
 	routeProbe          func() bool
 	noRouteProbeInitial time.Duration
@@ -99,6 +103,7 @@ func (r *Reconnector) Configure(cfg ReconnectorConfig) {
 	r.onError = cfg.OnError
 	r.onLimit = cfg.OnLimit
 	r.limitReason = cfg.LimitReason
+	r.backoff = cfg.Backoff
 	r.now = time.Now
 	r.routeProbe = cfg.RouteProbe
 	if r.routeProbe == nil {
@@ -201,7 +206,7 @@ func (r *Reconnector) handleRequestAttempt(ctx context.Context, done <-chan stru
 			return false
 		}
 		r.reportError(err)
-		if waitReconnect(ctx, done, reconnectBackoff(count)) {
+		if waitReconnect(ctx, done, r.backoffFor(count, reconnectBackoff(count))) {
 			return true
 		}
 	}
@@ -227,7 +232,7 @@ func (r *Reconnector) handleFailureAttempts(ctx context.Context, done <-chan str
 		}
 		r.reportError(err)
 		r.recordFailure()
-		if waitReconnect(ctx, done, backoff) {
+		if waitReconnect(ctx, done, r.backoffFor(failures+1, backoff)) {
 			return true
 		}
 	}
@@ -377,6 +382,16 @@ func (r *Reconnector) SignalEnded(reason string) {
 	if cb := r.onEnded.Load(); cb != nil {
 		(*cb)(reason)
 	}
+}
+
+// backoffFor is the wait after the n-th failure: the configured one, else own.
+//
+// ai-generated: backoffFor.
+func (r *Reconnector) backoffFor(n int, own time.Duration) time.Duration {
+	if r.backoff != nil {
+		return r.backoff(n)
+	}
+	return own
 }
 
 func reconnectBackoff(count int) time.Duration {

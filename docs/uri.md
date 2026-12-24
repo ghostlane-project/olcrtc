@@ -41,7 +41,7 @@ The `<key=value&...>` block is the transport parameter payload in angle brackets
 
 | Field | Meaning |
 |------|----------|
-| `<Provider>` | Provider name, e.g. `telemost`, `wbstream`, `jitsi`, `salutejazz`, `vkcalls`, `mtslink`, `dion`, `ktalk` |
+| `<Provider>` | Provider name, e.g. `telemost`, `wbstream`, `jitsi`, `salutejazz`, `vkcalls`, `mtslink`, `dion`, `ktalk`, `bitrix24` |
 | `<Transport>` | Transport name, e.g. `datachannel`, `vp8channel`, `seichannel`, `videochannel` |
 | payload | Transport parameters in `<key=value&...>`. Keys match the YAML fields. The block is dropped when defaults are used |
 | `<RoomID>` | Room identifier or provider-specific room URL/ID |
@@ -251,6 +251,34 @@ auth:
 room:
   # Instances: see docs/jitsi.instances.yaml
   id: "https://meet.example.org/myroom"
+crypto:
+  key: "d823fa01cb3e0609b67322f7cf984c4ee2e4ce2e294936fc24ef38c9e59f4799"
+net:
+  transport: datachannel
+  dns: "8.8.8.8:53"
+socks:
+  host: "127.0.0.1"
+  port: 8808
+```
+
+---
+
+### bitrix24 + datachannel
+
+```text
+olcrtc://bitrix24?datachannel@acme.bitrix24.ru/abcd1234#d823fa01cb3e0609b67322f7cf984c4ee2e4ce2e294936fc24ef38c9e59f4799$RU / olc free sub
+```
+
+`<RoomID>` for bitrix24 is `<portal>/<alias>` or the whole conference link, `https://acme.bitrix24.ru/video/abcd1234`. The client joins as a guest; what the server joins with is in its own config and never in a link.
+
+### YAML equivalent
+
+```yaml
+mode: cnc
+auth:
+  provider: bitrix24
+room:
+  id: "acme.bitrix24.ru/abcd1234"
 crypto:
   key: "d823fa01cb3e0609b67322f7cf984c4ee2e4ce2e294936fc24ef38c9e59f4799"
 net:

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,6 +78,7 @@ const (
 	providerKtalk      = "ktalk"
 	providerMAX        = "max"
 	providerVkTeams    = "vkteams" // ai-generated: the constant (vkteams carrier)
+	providerBitrix24   = "bitrix24"
 
 	transportData  = "datachannel"
 	transportVideo = "videochannel"
@@ -111,15 +113,17 @@ const (
 	// iceRelayEnv is the hook that puts a Jitsi session on the TURN-over-443
 	// relay path; only S8's relay client carries it.
 	iceRelayEnv = "OLCRTC_TEST_ICE_RELAY"
-	// relayClientLog is the relay client's scrubbed log in its cell's directory.
-	relayClientLog = "relay-client.log"
+	// relayClientName names S8's relay client: its private directory and its
+	// scrubbed log in its cell's directory.
+	relayClientName = "relay-client"
 	// socksLine is what a client logs once its SOCKS port listens.
 	socksLine = "SOCKS5 server listening on"
 )
 
 // localProviders is the providers a default run walks, in order
 // (-olcrtc.gate-providers). It is every provider the local target carries
-// but five, whose cells can only fail today. WB Stream closed its beta to
+// but five, whose cells can only fail today, and Bitrix24, which needs a
+// signed-in portal session and is walked only when named. WB Stream closed its beta to
 // its own staff on 2026-10-10 and answers every join of ours 401. Telemost's
 // relay has cut every published track to a trickle since about 2026-10-01
 // (#58), and the platform stopped handing out its lines on 2026-10-18. The
@@ -174,6 +178,10 @@ func transportsOf(provider string) []string {
 		// Kontur Talk is a stock Jitsi behind a guest-session API: the
 		// bridge's data channel is the lane, as for Jitsi itself.
 		return []string{transportData}
+	case providerBitrix24:
+		// The call's media server is a LiveKit; the engine's lane is its data
+		// channel.
+		return []string{transportData}
 	case providerMAX:
 		// The measured lane: the P2P pair's datagram datachannel carried
 		// 2.7-5.7 Mbit/s up and 777 kbit/s down through the room's SFU
@@ -203,6 +211,13 @@ type LocalOptions struct {
 	// (calls.myteam.mail.ru/join/<hash> or the web client's call_id form).
 	// ai-generated: the field (vkteams carrier).
 	VkTeamsRooms []string
+	// Bitrix24Rooms is the pool of Bitrix24 guest links
+	// (https://<portal>/video/<alias>).
+	// ai-generated: this field and the next.
+	Bitrix24Rooms []string
+	// Bitrix24Session is a signed-in portal session, a Cookie header's value,
+	// that each server's host pair is minted with.
+	Bitrix24Session string
 	// WBStreamToken is the WB account token the server joins with; the
 	// client stays a guest, as the app is. From EnvWBStreamToken.
 	WBStreamToken string
@@ -232,6 +247,14 @@ type LocalTarget struct {
 	// swap it).
 	saluteJazzRoom func(ctx context.Context) (string, error)
 	linkWait       time.Duration
+	// portalClient asks a Bitrix24 portal for pairs (tests swap it).
+	portalClient *http.Client
+
+	mintedMu sync.Mutex
+	minted   []string // the tokens of every pair minted
+
+	runningMu sync.Mutex
+	running   map[string]*server // each pair's server by its log's path
 
 	buildMu sync.Mutex
 	binary  string
@@ -260,7 +283,8 @@ func NewLocalTarget(opts LocalOptions) (*LocalTarget, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &LocalTarget{opts: opts, pairs: pairs, probe: ProbeHTTPS, saluteJazzRoom: SaluteJazzRoom, linkWait: linkBudget}
+	t := &LocalTarget{opts: opts, pairs: pairs, probe: ProbeHTTPS, saluteJazzRoom: SaluteJazzRoom, linkWait: linkBudget,
+		portalClient: mintClient()}
 	if slices.Contains(opts.Providers, providerJitsi) {
 		if t.jitsiHosts, err = JitsiHosts(opts.Instances, opts.JitsiHosts); err != nil {
 			return nil, err
@@ -375,12 +399,24 @@ func (t *LocalTarget) Open(ctx context.Context, p Pair, dir string, opt OpenOpti
 	if err != nil {
 		return Endpoint{}, nil, err
 	}
+	// ai-generated: a Bitrix24 server is handed a pair minted before it
+	// starts, in a directory of the run that stop removes.
+	if p.Provider == providerBitrix24 {
+		if ep.PairFile, err = t.pairFile(ctx, ep.Room); err != nil {
+			return Endpoint{}, nil, err
+		}
+	}
 	secrets := t.secrets(ep)
 	srv, err := startServer(ctx, binary, t.opts.WorkDir, RenderServerConfig(ep, t.token(p.Provider)), opt)
 	if err != nil {
+		removePairFile(ep.PairFile)
 		return Endpoint{}, nil, err
 	}
-	stop := func() { srv.stop(filepath.Join(dir, serverLogName), secrets) }
+	t.keepRunning(srv)
+	stop := func() {
+		srv.stop(filepath.Join(dir, serverLogName), t.secrets(ep))
+		removePairFile(ep.PairFile)
+	}
 	ep.ServerLog = srv.log // ai-generated: this line (olcrtc#26)
 	if err := waitForLine(srv.log, linkedLine, t.linkWait, srv.exited); err != nil {
 		tail := clip(Scrub(lastLine(srv.log), secrets...))
@@ -392,6 +428,66 @@ func (t *LocalTarget) Open(ctx context.Context, p Pair, dir string, opt OpenOpti
 	}
 	ep.ServerJoined = serverJoined(srv.log) // ai-generated: this line (the streaming reader)
 	return ep, stop, nil
+}
+
+// keepRunning remembers a pair's server, for restartServer.
+//
+// ai-generated: this function and restartServer.
+func (t *LocalTarget) keepRunning(s *server) {
+	t.runningMu.Lock()
+	defer t.runningMu.Unlock()
+	if t.running == nil {
+		t.running = make(map[string]*server)
+	}
+	t.running[s.log] = s
+}
+
+// restartServer stops the server behind ep, mints it a new pair where it has
+// a pair file, and starts it again in the same room on the same log. It
+// returns when the new server joined. The mint follows the stop: a new pair
+// voids the one minted before it.
+func (t *LocalTarget) restartServer(ctx context.Context, ep Endpoint) (time.Time, error) {
+	t.runningMu.Lock()
+	srv := t.running[ep.ServerLog]
+	t.runningMu.Unlock()
+	if srv == nil {
+		return time.Time{}, fmt.Errorf("restart: %w", ErrServerExited)
+	}
+	err := srv.restart(ctx, t.linkWait, func() error {
+		if ep.PairFile == "" {
+			return nil
+		}
+		return t.mintInto(ctx, ep.Room, ep.PairFile)
+	})
+	if err != nil {
+		tail := clip(Scrub(lastLine(srv.log), t.secrets(ep)...))
+		return time.Time{}, fmt.Errorf("restart: %w; last server line: %s", err, tail)
+	}
+	return time.Now(), nil
+}
+
+// pairFile mints a pair for the room into a fresh private directory and
+// returns the file's path.
+//
+// ai-generated: this function and removePairFile.
+func (t *LocalTarget) pairFile(ctx context.Context, room string) (string, error) {
+	dir, err := os.MkdirTemp(t.opts.WorkDir, "pair-")
+	if err != nil {
+		return "", fmt.Errorf("pair directory: %w", err)
+	}
+	path := filepath.Join(dir, "pair.json")
+	if err := t.mintInto(ctx, room, path); err != nil {
+		removePairFile(path)
+		return "", err
+	}
+	return path, nil
+}
+
+// removePairFile removes the pair file's private directory; none for "".
+func removePairFile(path string) {
+	if path != "" {
+		_ = os.RemoveAll(filepath.Dir(path))
+	}
 }
 
 // endpoint is a fresh room, key and channel for the pair.
@@ -457,7 +553,8 @@ func (t *LocalTarget) room(ctx context.Context, provider string) (string, error)
 // linkPool is the pool of a provider whose entries are join links its auth
 // provider reads as they are: vk.ru/vk.com /call/join/<id>,
 // my.mts-link.ru/j/<owner>/<event>, dion.vc/event/<slug>, max.ru/joincall/<hash>,
-// <space>.ktalk.ru/<room>, calls.myteam.mail.ru/join/<hash>.
+// <space>.ktalk.ru/<room>, calls.myteam.mail.ru/join/<hash>,
+// <portal>/video/<alias>.
 func (t *LocalTarget) linkPool(provider string) ([]string, bool) {
 	switch provider {
 	case providerVKCalls:
@@ -472,6 +569,8 @@ func (t *LocalTarget) linkPool(provider string) ([]string, bool) {
 		return t.opts.MaxRooms, true
 	case providerVkTeams: // ai-generated: the case (vkteams carrier)
 		return t.opts.VkTeamsRooms, true
+	case providerBitrix24:
+		return t.opts.Bitrix24Rooms, true
 	default:
 		return nil, false
 	}
@@ -516,11 +615,14 @@ func (t *LocalTarget) clientToken(provider string) string {
 }
 
 // secrets is what a server's log and errors lose before they leave: the
-// endpoint's, the WB token and the Jitsi hosts of an override, which come
+// endpoint's, the WB token, the Bitrix24 session and the tokens minted with
+// it, and the Jitsi hosts of an override, which come
 // from a secret too, in every form a log writes them (see hostForms).
 func (t *LocalTarget) secrets(ep Endpoint) []string {
 	out := append(ep.Secrets(), t.opts.WBStreamToken)
 	out = append(out, t.opts.MaxKeys...)
+	out = append(out, sessionSecrets(t.opts.Bitrix24Session)...)
+	out = append(out, t.mintedTokens()...)
 	if len(jitsiHostList(t.opts.JitsiHosts)) > 0 {
 		out = append(out, hostForms(t.jitsiHosts)...) // ai-generated: bare and lowercased too
 	}
@@ -533,7 +635,7 @@ func (t *LocalTarget) secrets(ep Endpoint) []string {
 // so a client's UDP ASSOCIATE reaches the exit.
 func RenderServerConfig(ep Endpoint, token string) string {
 	lines := []string{
-		"mode: srv", authLine(ep.Provider, token), roomLine(ep),
+		"mode: srv", authLine(ep.Provider, token, ep.PairFile), roomLine(ep),
 		"crypto: { key: " + strconv.Quote(ep.Key) + " }",
 		"net: { transport: " + ep.Transport + ", dns: " + strconv.Quote(ep.DNS) + " }",
 		"udp: { enabled: true }",
@@ -550,13 +652,17 @@ func RenderServerConfig(ep Endpoint, token string) string {
 	return strings.Join(append(lines, "debug: true"), "\n") + "\n"
 }
 
-// startRelayClient runs the gate's tagged binary as a mode: cnc client on the
-// endpoint, with the relay-only hook (OLCRTC_TEST_ICE_RELAY=turns443) handed
-// to it alone, and returns once its SOCKS port listens. Its config and raw
-// log are in a private directory (0700, the files 0600). The string is the
-// raw log's path, valid until the tunnel is stopped; Stop sends SIGTERM and
-// leaves the scrubbed log at dir/relay-client.log.
-func (t *LocalTarget) startRelayClient(ctx context.Context, ep Endpoint, dir string) (*Tunnel, string, error) {
+// startChildClient runs the gate's tagged binary as a mode: cnc client on the
+// endpoint and returns once its SOCKS port listens. With relay it gets the
+// relay-only hook (OLCRTC_TEST_ICE_RELAY=turns443), which no other child has.
+// Its config and raw log are in a private directory (0700, the files 0600).
+// The string is the raw log's path, valid until the tunnel is stopped; Stop
+// sends SIGTERM and leaves the scrubbed log at dir/<name>.log.
+//
+// ai-generated: the name and the relay choice.
+func (t *LocalTarget) startChildClient(
+	ctx context.Context, ep Endpoint, dir, name string, relay bool,
+) (*Tunnel, string, error) {
 	binary, err := t.build(ctx)
 	if err != nil {
 		return nil, "", err
@@ -565,20 +671,22 @@ func (t *LocalTarget) startRelayClient(ctx context.Context, ep Endpoint, dir str
 	if err != nil {
 		return nil, "", err
 	}
-	env := childEnv(os.Environ(), iceRelayEnv+"=turns443")
-	child, err := startChild(ctx, binary, t.opts.WorkDir, "relay-", RenderClientConfig(ep, port), env)
+	env := childEnv(os.Environ())
+	if relay {
+		env = childEnv(os.Environ(), iceRelayEnv+"=turns443")
+	}
+	child, err := startChild(ctx, binary, t.opts.WorkDir, name+"-", RenderClientConfig(ep, port), env)
 	if err != nil {
 		return nil, "", err
 	}
-	secrets := t.secrets(ep)
-	stop := sync.OnceFunc(func() { child.stop(filepath.Join(dir, relayClientLog), secrets) })
+	stop := sync.OnceFunc(func() { child.stop(filepath.Join(dir, name+".log"), t.secrets(ep)) })
 	if err := waitForLine(child.log, socksLine, startBudget, child.exited); err != nil {
-		tail := clip(Scrub(lastLine(child.log), secrets...))
+		tail := clip(Scrub(lastLine(child.log), t.secrets(ep)...))
 		stop()
 		if ctx.Err() != nil {
-			return nil, "", fmt.Errorf("relay client: %w", ctx.Err())
+			return nil, "", fmt.Errorf("%s: %w", name, ctx.Err())
 		}
-		return nil, "", fmt.Errorf("relay client: %w; last line: %s", err, tail)
+		return nil, "", fmt.Errorf("%s: %w; last line: %s", name, err, tail)
 	}
 	return &Tunnel{SocksAddr: net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), Stop: stop}, child.log, nil
 }
@@ -599,12 +707,16 @@ func freeLoopbackPort(ctx context.Context) (int, error) {
 	return addr.Port, nil
 }
 
-// authLine is the YAML's auth line; token is empty for none.
-func authLine(provider, token string) string {
-	if token == "" {
-		return "auth: { provider: " + provider + " }"
+// authLine is the YAML's auth line; token and pairFile are empty for none.
+func authLine(provider, token, pairFile string) string {
+	line := "auth: { provider: " + provider
+	if token != "" {
+		line += ", token: " + strconv.Quote(token)
 	}
-	return "auth: { provider: " + provider + ", token: " + strconv.Quote(token) + " }"
+	if pairFile != "" {
+		line += ", pair_file: " + strconv.Quote(pairFile)
+	}
+	return line + " }"
 }
 
 // roomLine is the YAML's room line: the room, and the channel when the
@@ -621,7 +733,7 @@ func roomLine(ep Endpoint) string {
 // listener on loopback at socksPort. S8's relay client runs from it.
 func RenderClientConfig(ep Endpoint, socksPort int) string {
 	lines := []string{
-		"mode: cnc", authLine(ep.Provider, ep.ClientToken), roomLine(ep),
+		"mode: cnc", authLine(ep.Provider, ep.ClientToken, ""), roomLine(ep),
 		"crypto: { key: " + strconv.Quote(ep.Key) + " }",
 		"net: { transport: " + ep.Transport + ", dns: " + strconv.Quote(ep.DNS) + " }",
 		"socks: { host: 127.0.0.1, port: " + strconv.Itoa(socksPort) + " }",
@@ -647,14 +759,18 @@ func childEnv(base []string, extra ...string) []string {
 	return append(out, extra...)
 }
 
-// server is one child mode: srv process and the private directory it runs
-// from: its YAML and its raw log.
+// server is one child olcrtc process and the private directory it runs from:
+// its YAML and its raw log.
 type server struct {
 	dir    string
 	log    string
-	cancel context.CancelFunc
-	exited chan struct{}
-	once   sync.Once
+	binary string
+	env    []string
+
+	mu      sync.Mutex // guards the process below against a restart and a stop
+	cancel  context.CancelFunc
+	exited  chan struct{}
+	stopped bool
 }
 
 // startServer writes cfg into a fresh private directory under work and runs
@@ -679,25 +795,93 @@ func startChild(ctx context.Context, binary, work, prefix, cfg string, env []str
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
+	s := &server{dir: dir, log: logPath, binary: binary, env: env}
+	if err := s.launch(ctx, logFile); err != nil {
+		_ = os.RemoveAll(dir)
+		return nil, err
+	}
+	return s, nil
+}
+
+// launch starts the process with its output into logFile, which it closes.
+//
+// ai-generated: this function, halt, restart and waitLinked.
+func (s *server) launch(ctx context.Context, logFile *os.File) error {
 	runCtx, cancel := context.WithCancel(ctx)
-	cmd := exec.CommandContext(runCtx, binary, cfgPath)
+	cmd := exec.CommandContext(runCtx, s.binary, filepath.Join(s.dir, "srv.yaml")) //nolint:gosec // the gate's own build
 	cmd.Stdout, cmd.Stderr = logFile, logFile
-	cmd.Env = env
+	cmd.Env = s.env
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = stopGrace
-	err = cmd.Start()
+	err := cmd.Start()
 	_ = logFile.Close() // the child holds its own descriptor
 	if err != nil {
 		cancel()
-		_ = os.RemoveAll(dir)
-		return nil, fmt.Errorf("start child: %w", err)
+		return fmt.Errorf("start child: %w", err)
 	}
-	s := &server{dir: dir, log: logPath, cancel: cancel, exited: make(chan struct{})}
+	exited := make(chan struct{})
+	s.cancel, s.exited = cancel, exited
 	go func() {
 		_ = cmd.Wait()
-		close(s.exited)
+		close(exited)
 	}()
-	return s, nil
+	return nil
+}
+
+// halt ends the process and waits for it; a second call does nothing.
+func (s *server) halt() {
+	s.cancel()
+	<-s.exited
+}
+
+// restart halts the process, runs between, starts it again appending to the
+// same log and waits for it to join. The new process outlives ctx, which
+// bounds the wait alone: stop ends it.
+func (s *server) restart(ctx context.Context, wait time.Duration, between func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return ErrServerExited
+	}
+	s.halt()
+	if err := between(); err != nil {
+		return err
+	}
+	logFile, err := os.OpenFile(s.log, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("open server log: %w", err)
+	}
+	info, err := logFile.Stat()
+	if err != nil {
+		_ = logFile.Close()
+		return fmt.Errorf("open server log: %w", err)
+	}
+	if err := s.launch(context.WithoutCancel(ctx), logFile); err != nil {
+		return err
+	}
+	return s.waitLinked(ctx, info.Size(), wait)
+}
+
+// waitLinked waits for a join line past offset in the log.
+func (s *server) waitLinked(ctx context.Context, offset int64, wait time.Duration) error {
+	deadline := time.NewTimer(wait)
+	defer deadline.Stop()
+	tick := time.NewTicker(linePoll)
+	defer tick.Stop()
+	for {
+		if n, _ := countLines(s.log, offset, linkedLine); n > 0 {
+			return nil
+		}
+		select {
+		case <-s.exited:
+			return ErrServerExited
+		case <-ctx.Done():
+			return fmt.Errorf("wait for the join: %w", ctx.Err())
+		case <-deadline.C:
+			return fmt.Errorf("%w: %q within %s", ErrLineNotSeen, linkedLine, wait)
+		case <-tick.C:
+		}
+	}
 }
 
 // createPrivate writes the config and opens the log, both readable by the
@@ -716,12 +900,15 @@ func createPrivate(cfgPath, cfg, logPath string) (*os.File, error) {
 // stop ends the server, writes the scrubbed copy of its log to artifact and
 // removes the private directory. Only the first call does anything.
 func (s *server) stop(artifact string, secrets []string) {
-	s.once.Do(func() {
-		s.cancel()
-		<-s.exited
-		_ = ScrubFile(s.log, artifact, secrets...)
-		_ = os.RemoveAll(s.dir)
-	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return
+	}
+	s.stopped = true
+	s.halt()
+	_ = ScrubFile(s.log, artifact, secrets...)
+	_ = os.RemoveAll(s.dir)
 }
 
 // WaitForLine polls a log file until it contains substr.
