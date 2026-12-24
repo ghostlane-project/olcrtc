@@ -119,10 +119,45 @@ type pageRead struct {
 	SessID       string `json:"sessid"`
 }
 
+type askRow struct {
+	Name       string `json:"name"`
+	Status     int    `json:"status"`
+	Body       string `json:"body"`
+	RetryAfter string `json:"retry_after,omitempty"`
+	Class      string `json:"class"` // empty = the pair is taken
+}
+
+func (r askRow) answer() fakeAnswer {
+	a := fakeAnswer{status: r.Status, body: r.Body}
+	if r.RetryAfter != "" {
+		a.header = map[string]string{"Retry-After": r.RetryAfter}
+	}
+	return a
+}
+
+var askRows = []askRow{
+	{Name: "a pair", Status: 200, Body: pairBody(fakeUserToken, 43200)},
+	{Name: "401", Status: http.StatusUnauthorized, Class: "pair refused"},
+	{Name: "403", Status: http.StatusForbidden, Class: "pair refused"},
+	{Name: "404", Status: http.StatusNotFound, Class: "pair refused"},
+	{Name: "409", Status: http.StatusConflict, Class: "pair refused"},
+	{Name: "another 4xx", Status: http.StatusBadRequest, Class: "pair refused"},
+	{Name: "429", Status: http.StatusTooManyRequests, RetryAfter: "30", Class: "unreachable"},
+	{Name: "503", Status: http.StatusServiceUnavailable, RetryAfter: "30", Class: "unreachable"},
+	{Name: "500", Status: http.StatusInternalServerError, Class: "unreachable"},
+	{Name: "302", Status: http.StatusFound, Class: "unreachable"},
+	{Name: "200 without a pair", Status: 200, Body: `{}`, Class: "unreachable"},
+	{Name: "200 with a long reuse", Status: 200, Body: pairBody(fakeUserToken, 86401), Class: "unreachable"},
+	{
+		Name: "200 with a token of another shape", Status: 200, Class: "unreachable",
+		Body: pairBody("not-a-token", 0),
+	},
+}
+
 type vectors struct {
 	Rooms    []roomRow `json:"rooms"`
 	Page     string    `json:"page"`
-	PageRead pageRead `json:"page_read"`
+	PageRead pageRead  `json:"page_read"`
 	Register string    `json:"register_form"`
 	Join     struct {
 		Query  string `json:"query"`
@@ -131,8 +166,14 @@ type vectors struct {
 	} `json:"try_join_call"`
 	GuestBalancer string       `json:"guest_balancer_body"`
 	Failures      []failureRow `json:"failures"`
-	Headers       http.Header  `json:"browser_headers"`
-	FormHeaders   http.Header  `json:"browser_headers_form"`
+	Ask           struct {
+		Body    string   `json:"body"`
+		Headers []string `json:"header_names"`
+		Answers []askRow `json:"answers"`
+	} `json:"ask"`
+	HostBalancer string      `json:"host_balancer_body"`
+	Headers      http.Header `json:"browser_headers"`
+	FormHeaders  http.Header `json:"browser_headers_form"`
 }
 
 func buildVectors() vectors {
@@ -142,6 +183,13 @@ func buildVectors() vectors {
 		GuestBalancer: guestBody("11111111-2222-4333-8444-555555555555", fakeCallUUID),
 		Failures:      guestFailures, Headers: http.Header{}, FormHeaders: http.Header{},
 	}
+	v.Ask.Body, v.Ask.Answers = askBody(fakeRoomID), askRows
+	v.Ask.Headers = []string{"Content-Type", "Accept", PairKeyHeader}
+	raw, err := json.Marshal(lbRequest(fakeUserToken, fakeCallToken, fakeHostUUID))
+	if err != nil {
+		panic(err)
+	}
+	v.HostBalancer = string(bytes.Replace(raw, []byte(instanceID), []byte("11111111-2222-4333-8444-555555555555"), 1))
 	v.Join.Query, v.Join.Form, v.Join.Header = joinQuery(fakeSess), joinForm(fakeChat, fakeSess), csrfHeader
 	BrowserHeaders(v.Headers, "https://"+fakePortal, false)
 	BrowserHeaders(v.FormHeaders, "https://"+fakePortal, true)

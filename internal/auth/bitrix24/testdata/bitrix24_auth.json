@@ -195,6 +195,97 @@
       "class": "unreachable"
     }
   ],
+  "ask": {
+    "body": "{\"room\":\"acme.bitrix24.ru/abcd1234\"}",
+    "header_names": [
+      "Content-Type",
+      "Accept",
+      "X-Olcrtc-Pair-Key"
+    ],
+    "answers": [
+      {
+        "name": "a pair",
+        "status": 200,
+        "body": "{\"call_token\":\"eyJhbGciOiJIUzI1NiJ9.eyJjYWxsIjoxfQ.Y2FsbC1zaWc\",\"user_token\":\"eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyIjoxfQ.dXNlci1zaWc\",\"reuse_secs\":43200}",
+        "class": ""
+      },
+      {
+        "name": "401",
+        "status": 401,
+        "body": "",
+        "class": "pair refused"
+      },
+      {
+        "name": "403",
+        "status": 403,
+        "body": "",
+        "class": "pair refused"
+      },
+      {
+        "name": "404",
+        "status": 404,
+        "body": "",
+        "class": "pair refused"
+      },
+      {
+        "name": "409",
+        "status": 409,
+        "body": "",
+        "class": "pair refused"
+      },
+      {
+        "name": "another 4xx",
+        "status": 400,
+        "body": "",
+        "class": "pair refused"
+      },
+      {
+        "name": "429",
+        "status": 429,
+        "body": "",
+        "retry_after": "30",
+        "class": "unreachable"
+      },
+      {
+        "name": "503",
+        "status": 503,
+        "body": "",
+        "retry_after": "30",
+        "class": "unreachable"
+      },
+      {
+        "name": "500",
+        "status": 500,
+        "body": "",
+        "class": "unreachable"
+      },
+      {
+        "name": "302",
+        "status": 302,
+        "body": "",
+        "class": "unreachable"
+      },
+      {
+        "name": "200 without a pair",
+        "status": 200,
+        "body": "{}",
+        "class": "unreachable"
+      },
+      {
+        "name": "200 with a long reuse",
+        "status": 200,
+        "body": "{\"call_token\":\"eyJhbGciOiJIUzI1NiJ9.eyJjYWxsIjoxfQ.Y2FsbC1zaWc\",\"user_token\":\"eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyIjoxfQ.dXNlci1zaWc\",\"reuse_secs\":86401}",
+        "class": "unreachable"
+      },
+      {
+        "name": "200 with a token of another shape",
+        "status": 200,
+        "body": "{\"call_token\":\"eyJhbGciOiJIUzI1NiJ9.eyJjYWxsIjoxfQ.Y2FsbC1zaWc\",\"user_token\":\"not-a-token\",\"reuse_secs\":0}",
+        "class": "unreachable"
+      }
+    ]
+  },
+  "host_balancer_body": "{\"userToken\":\"eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyIjoxfQ.dXNlci1zaWc\",\"isOneToOne\":false,\"clientVersion\":\"1.0.0\",\"clientPlatform\":\"web\",\"callType\":2,\"roomType\":1,\"instanceId\":\"11111111-2222-4333-8444-555555555555\",\"callToken\":\"eyJhbGciOiJIUzI1NiJ9.eyJjYWxsIjoxfQ.Y2FsbC1zaWc\",\"provider\":\"Bitrix\",\"isVideo\":true,\"callUUID\":\"66666666-7777-4888-8999-aaaaaaaaaaaa\"}",
   "browser_headers": {
     "Accept": [
       "application/json, text/plain, */*"

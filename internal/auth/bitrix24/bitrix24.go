@@ -1,7 +1,9 @@
 // Package bitrix24 is the auth provider for Bitrix24 video conferences. A room
 // is <portal>/<alias>. A guest reads the conference page, registers, asks to
 // join the running call and trades the two tokens at the service's load
-// balancer for the media server's address and the join data.
+// balancer for the media server's address and the join data. A host, one with
+// a pair source in its config, joins at the load balancer with tokens it is
+// handed and never asks the portal.
 //
 // The credentials are: URL the media server's wss address, Token the join data,
 // Extra "origin" the portal, "role" host or guest, "room" the room id. No
@@ -71,9 +73,11 @@ type Provider struct {
 	portalBase string
 	slbURL     string
 	client     *http.Client
+	now        func() time.Time
 
 	mu     sync.Mutex
-	hashes map[string]string // room id to the guest hash of its last register
+	hashes map[string]string    // room id to the guest hash of its last register
+	pairs  map[pairKey]heldPair // the host pairs held
 }
 
 // New returns a Bitrix24 auth provider.
@@ -94,14 +98,19 @@ type flight struct {
 	secrets []string
 }
 
-// Issue joins the room in cfg.RoomURL as a guest.
+// Issue joins the room in cfg.RoomURL: as the host when cfg.HostPair names a
+// pair source, else as a guest.
 func (p *Provider) Issue(ctx context.Context, cfg auth.Config) (auth.Credentials, error) {
 	room, err := ParseRoom(cfg.RoomURL)
 	if err != nil {
 		return auth.Credentials{}, err
 	}
 	f := p.newFlight(cfg, room)
-	creds, err := f.guest(ctx)
+	join := f.guest
+	if cfg.HostPair != (auth.HostPair{}) {
+		join = f.host
+	}
+	creds, err := join(ctx)
 	if err != nil {
 		return auth.Credentials{}, Withhold(err, f.secrets...)
 	}
