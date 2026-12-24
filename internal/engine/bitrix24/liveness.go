@@ -31,8 +31,9 @@ const (
 
 	defaultSilence = 30 * time.Second
 	// helloRun is how long after a join a newcomer is left to the hello the
-	// client still repeats: the most of its 15 s, with time for an answer.
-	helloRun = 10 * time.Second
+	// client still repeats. It outlasts one hello (handshake.DefaultTimeout),
+	// or a member that comes and goes would cut every hello short.
+	helloRun = 16 * time.Second
 
 	// reasonReplaced is the server's word that somebody else joined with this
 	// end's own credentials.
@@ -76,19 +77,32 @@ func (s *Session) onDepart(sid string) {
 // onArrive is the roster's word of a newcomer. A guest that found no host in
 // the call says hello for 15 s; after that its client would next try in half
 // a minute or more. The newcomer may be the host, so the hello starts again
-// now, unless one is still running that reaches the newcomer by itself.
+// now, unless one is still running that reaches the newcomer by itself. The
+// first hello of a session is its opener's, who restarts nothing under it.
 func (s *Session) onArrive(string) {
 	c := s.cur.Load()
-	if s.role != authbx.RoleGuest || c == nil || !c.joined() || c.plane.Confirmed() != "" {
+	if s.role != authbx.RoleGuest || !s.met.Load() || c == nil || !c.healthy() || c.plane.Confirmed() != "" {
 		return
 	}
-	asked, now := s.asked.Load(), s.now().UnixNano()
+	asked, now := s.asked.Load(), s.age()
 	if now-asked < int64(helloRun) || !s.asked.CompareAndSwap(asked, now) {
 		return
 	}
 	logger.Infof("bitrix24: somebody came: asking for the host again")
 	s.NotifyReconnect()
 }
+
+// ConfirmPeer binds the session to the peer the handshake settled on.
+func (s *Session) ConfirmPeer(peerID string) error {
+	if err := s.Lanes.ConfirmPeer(peerID); err != nil {
+		return err //nolint:wrapcheck // the lanes' own words are the answer
+	}
+	s.met.Store(true)
+	return nil
+}
+
+// age is how long the session has existed, which no clock change touches.
+func (s *Session) age() int64 { return int64(s.now().Sub(s.born)) }
 
 // watchSilence ends an attempt whose server has stopped talking.
 func (s *Session) watchSilence(c *call, sig *signal, timeout time.Duration) {
@@ -119,7 +133,6 @@ func (s *Session) join(ctx context.Context, refresh bool) error {
 	if err := s.tryJoin(ctx, refresh); err != nil {
 		return err
 	}
-	s.asked.Store(s.now().UnixNano())
 	s.pace.joined()
 	return nil
 }

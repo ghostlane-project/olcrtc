@@ -15,6 +15,7 @@ import (
 
 	authbx "github.com/openlibrecommunity/olcrtc/internal/auth/bitrix24"
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
+	"github.com/openlibrecommunity/olcrtc/internal/handshake"
 	"github.com/openlibrecommunity/olcrtc/internal/logger"
 )
 
@@ -245,6 +246,9 @@ func TestABadSignalSaysWhatWasBad(t *testing.T) {
 // and not at the client's next try half a minute later. Found live.
 func TestAGuestAsksAgainWhenSomebodyComes(t *testing.T) {
 	t.Parallel()
+	if helloRun <= handshake.DefaultTimeout {
+		t.Fatalf("a newcomer %v after a hello would cut it short, it runs %v", helloRun, handshake.DefaultTimeout)
+	}
 	f := newFakeSFU(t)
 	e, clock := clocked(t, f, guest(0))
 	var asked atomic.Int32
@@ -252,29 +256,43 @@ func TestAGuestAsksAgainWhenSomebodyComes(t *testing.T) {
 	comes := func(want int32, why string) {
 		t.Helper()
 		before := e.cur.Load().plane.RemoteIdentities()
+		rising := want > asked.Load()
 		f.participantBack(hostIdentity)
 		eventually(t, "newcomer", func() bool {
 			return !slices.Equal(before, e.cur.Load().plane.RemoteIdentities())
 		})
+		if rising {
+			eventually(t, why, func() bool { return asked.Load() == want })
+			return
+		}
 		time.Sleep(50 * time.Millisecond) // the word of it follows the roster
 		if n := asked.Load(); n != want {
 			t.Fatalf("%s: asked %d times, want %d", why, n, want)
 		}
 	}
-	comes(0, "while the first hello still runs")
-	clock.advance(helloRun)
-	comes(1, "after it")
-	comes(1, "while the second hello runs")
-	clock.advance(helloRun)
-	if err := e.ConfirmPeer(peerName(e.room)(e.cur.Load().plane.RemoteIdentities()[0])); err != nil {
-		t.Fatal(err)
+	confirm := func() {
+		t.Helper()
+		if err := e.ConfirmPeer(peerName(e.room)(e.cur.Load().plane.RemoteIdentities()[0])); err != nil {
+			t.Fatal(err)
+		}
 	}
+	clock.advance(helloRun)
+	comes(0, "before any host has answered")
+	confirm()
+	e.ResetPeer()
+	comes(1, "after the hello")
+	comes(1, "while the next hello runs")
+	clock.advance(helloRun)
+	confirm()
 	f.participantBack(guest(1))
 	eventually(t, "second guest", func() bool { return len(e.cur.Load().plane.RemoteIdentities()) == 2 })
 	time.Sleep(50 * time.Millisecond)
 	if n := asked.Load(); n != 1 {
 		t.Fatalf("asked %d times with a host confirmed", n)
 	}
+	e.ResetPeer()
+	e.cur.Load().fail(errAsked)
+	comes(1, "on a call that has failed")
 }
 
 //nolint:paralleltest // takes the process log

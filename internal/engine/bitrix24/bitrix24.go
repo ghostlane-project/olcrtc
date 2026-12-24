@@ -104,9 +104,11 @@ type Session struct {
 	pace pace
 	// replaced is set when the server replaced this end's live attempt.
 	replaced atomic.Bool
-	// asked is when the client was last told to say hello, in Unix
-	// nanoseconds: at a join, or at a newcomer long after one.
+	// asked is the session's age when the client was last told to say hello:
+	// at a join, or at a newcomer long after one. met is set once a host has
+	// answered one.
 	asked atomic.Int64
+	met   atomic.Bool
 	// The reconnecting goroutine alone touches these: how many answers in a
 	// row said the conference is gone, and the class of the last failure.
 	gone      int
@@ -397,6 +399,7 @@ func (s *Session) open(ctx context.Context, c *call, roomData, origin string) er
 	defer timer.Stop()
 	select {
 	case <-c.ready:
+		s.asked.Store(s.age())
 		return c.goLive()
 	case <-c.failed:
 		return c.failure()
