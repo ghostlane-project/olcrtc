@@ -215,9 +215,7 @@ func (l *Lanes) name(p *Plane, key string) string {
 	if l.cfg.PeerName == nil || key == "" {
 		return key
 	}
-	name := l.cfg.PeerName(key)
-	p.remember(name, key)
-	return name
+	return p.nameFor(key, l.cfg.PeerName)
 }
 
 // addresses is the identities the packet to keys goes to. Without bySID a key

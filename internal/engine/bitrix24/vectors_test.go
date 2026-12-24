@@ -24,6 +24,7 @@ type decodedRow struct {
 	Want serverFrame `json:"want"`
 }
 
+//nolint:tagliatelle // the service's camelCase wire names
 type signalVectors struct {
 	MediaURL string            `json:"mediaServerUrl"`
 	RoomData string            `json:"roomData"`

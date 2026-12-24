@@ -61,7 +61,7 @@ func TestTheUpgradeCarriesTheBrowserAndNothingElse(t *testing.T) {
 	t.Parallel()
 	seen := make(chan *http.Request, 1)
 	d := tlsServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seen <- r.Clone(context.Background())
+		seen <- r.Clone(r.Context())
 		up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 		if conn, err := up.Upgrade(w, r, nil); err == nil {
 			_ = conn.Close()

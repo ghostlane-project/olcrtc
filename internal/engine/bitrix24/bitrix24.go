@@ -1,0 +1,396 @@
+// Package bitrix24 is the engine for Bitrix24 video conferences. The media
+// server is LiveKit spoken to in JSON: each frame is an object whose one key
+// names the signal. The client offers a publisher peer connection with the two
+// data channels and no track, answers the server's subscriber offer, and the
+// data half is lkdata's.
+//
+// Members are told apart by their sid: a member that rejoins comes back under
+// the same identity, which is its account id. That is also why the peer id the
+// upper layer sees is an alias of the sid, keyed by the room.
+//
+// ai-generated: the whole package.
+package bitrix24
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/pion/interceptor"
+	"github.com/pion/webrtc/v4"
+
+	authbx "github.com/openlibrecommunity/olcrtc/internal/auth/bitrix24"
+	"github.com/openlibrecommunity/olcrtc/internal/engine"
+	"github.com/openlibrecommunity/olcrtc/internal/engine/lkdata"
+	"github.com/openlibrecommunity/olcrtc/internal/logger"
+	"github.com/openlibrecommunity/olcrtc/internal/protect"
+)
+
+const (
+	// freshFor is how old the credentials New got may be: a media room that
+	// is not joined at once is gone.
+	freshFor       = 10 * time.Second
+	dialTimeout    = 15 * time.Second
+	joinTimeout    = 30 * time.Second
+	pcCloseTimeout = 2 * time.Second
+	maxReconnects  = 10
+)
+
+var (
+	// ErrURLRequired is returned when no media server URL was supplied.
+	ErrURLRequired = errors.New("bitrix24: media server URL required")
+	// ErrRoomDataRequired is returned when no join data was supplied.
+	ErrRoomDataRequired = errors.New("bitrix24: join data required")
+	// ErrRoomRequired is returned when no room id was supplied.
+	ErrRoomRequired = errors.New("bitrix24: room id required")
+	// ErrRefreshRequired is returned when the credentials cannot be renewed.
+	ErrRefreshRequired = errors.New("bitrix24: a credentials refresh is required")
+	// ErrSessionClosed is returned when the session is closed mid-operation.
+	ErrSessionClosed = errors.New("bitrix24: session closed")
+	// ErrNoDataChannel is returned when no data channel can carry a payload.
+	ErrNoDataChannel = errors.New("bitrix24: data channel not ready")
+	// ErrDestinationEnded is returned by a send to a member whose session has
+	// ended.
+	ErrDestinationEnded = errors.New("bitrix24: destination's session ended")
+	// ErrJoinTimeout is returned when a join does not complete in time.
+	ErrJoinTimeout = errors.New("bitrix24: join timeout")
+
+	errLeft      = errors.New("bitrix24: the server ended the call")
+	errSignalEnd = errors.New("bitrix24: signalling socket closed")
+	errICEFailed = errors.New("bitrix24: ICE failed")
+	errNoSID     = errors.New("bitrix24: join without a participant id")
+)
+
+// Session is the Bitrix24 engine handle.
+type Session struct {
+	engine.Reconnector
+	// Lanes is the data half over the live attempt's plane.
+	lkdata.Lanes
+
+	room, role string
+	resolver   protect.Lookup
+	pion       engine.PionSession
+	refresh    func(ctx context.Context) (engine.Credentials, error)
+
+	// credMu guards what a refresh replaces.
+	credMu                     sync.RWMutex
+	mediaURL, roomData, origin string
+	born                       time.Time
+
+	// lifecycleMu orders publishing an attempt against Close.
+	lifecycleMu sync.Mutex
+	cur         atomic.Pointer[call]
+	seq         atomic.Uint64
+	closed      atomic.Bool
+	terminated  atomic.Bool
+	closeCh     chan struct{}
+	closeOnce   sync.Once
+
+	siteMu sync.Mutex
+	site   string
+
+	// Seams a test sets before Connect.
+	now    func() time.Time
+	dialer *websocket.Dialer
+	tune   func(*webrtc.SettingEngine)
+}
+
+var (
+	_ engine.Session             = (*Session)(nil)
+	_ engine.PeerSession         = (*Session)(nil)
+	_ engine.DatagramSession     = (*Session)(nil)
+	_ engine.PeerDatagramSession = (*Session)(nil)
+	_ engine.PeerReadySession    = (*Session)(nil)
+	_ engine.PeerIdentity        = (*Session)(nil)
+	_ engine.PeerResetter        = (*Session)(nil)
+	_ engine.PeerRetirer         = (*Session)(nil)
+)
+
+// New creates a Bitrix24 engine session.
+//
+// cfg.URL is the media server, cfg.Token the join data and cfg.Extra the
+// portal's origin, the role and the room id, as the auth provider issues them.
+func New(_ context.Context, cfg engine.Config) (engine.Session, error) {
+	switch {
+	case cfg.URL == "":
+		return nil, ErrURLRequired
+	case cfg.Token == "":
+		return nil, ErrRoomDataRequired
+	case cfg.Extra[authbx.CredentialKeyRoom] == "":
+		return nil, ErrRoomRequired
+	case cfg.Refresh == nil:
+		return nil, ErrRefreshRequired
+	}
+	resolver := cfg.Resolver
+	dialResolver := resolver
+	if dialResolver == nil {
+		dialResolver = protect.NewResolver(cfg.DNSServer)
+	}
+	dialer := protect.NewWebSocketDialer(dialTimeout, dialResolver)
+	s := &Session{
+		room: cfg.Extra[authbx.CredentialKeyRoom], role: cfg.Extra[authbx.CredentialKeyRole],
+		resolver: resolver, pion: cfg.Pion(), refresh: cfg.Refresh,
+		mediaURL: cfg.URL, roomData: cfg.Token, origin: cfg.Extra[authbx.CredentialKeyOrigin],
+		closeCh: make(chan struct{}), born: time.Now(), now: time.Now, dialer: &dialer,
+	}
+	s.Init(lkdata.Config{
+		Prefix:    "bitrix24",
+		ErrClosed: ErrSessionClosed, ErrNoChannel: ErrNoDataChannel, ErrEnded: ErrDestinationEnded,
+		Closing:             s.closeCh,
+		SubscriberConnected: s.subscriberConnected,
+		BySID:               true,
+		PeerName:            peerName(s.room),
+		OnData:              cfg.OnData, OnDatagram: cfg.OnDatagram,
+		OnPeerData: cfg.OnPeerData, OnPeerDatagram: cfg.OnPeerDatagram,
+	}, s.plane, s.closed.Load)
+	s.Configure(engine.ReconnectorConfig{
+		MaxAttempts:   maxReconnects,
+		CountFailures: true,
+		Reconnect:     s.reconnect,
+		OnError:       func(err error) { logger.Debugf("bitrix24: rejoin failed: %v", err) },
+		OnLimit:       s.signalEnded,
+		LimitReason:   "reconnect limit reached",
+	})
+	return s, nil
+}
+
+func (s *Session) plane() *lkdata.Plane {
+	if c := s.cur.Load(); c != nil {
+		return c.plane
+	}
+	return nil
+}
+
+func (s *Session) subscriberConnected() bool {
+	c := s.cur.Load()
+	return c != nil && c.subUp.Load()
+}
+
+// attempt is the current attempt's number, 0 when there is none.
+func (s *Session) attempt() uint64 {
+	if c := s.cur.Load(); c != nil {
+		return c.n
+	}
+	return 0
+}
+
+// Connect joins the conference. It returns once both peer connections are up
+// and the publisher's channels are open.
+func (s *Session) Connect(ctx context.Context) error {
+	return s.join(ctx, s.now().Sub(s.born) > freshFor)
+}
+
+// join makes one attempt, on fresh credentials when asked. A media room that
+// is gone at the upgrade is asked for again at once, once.
+func (s *Session) join(ctx context.Context, refresh bool) error {
+	if refresh {
+		if err := s.refreshCredentials(ctx); err != nil {
+			return err
+		}
+	}
+	err := s.attemptOnce(ctx)
+	if errors.Is(err, errRoomNotFound) {
+		if failed := s.refreshCredentials(ctx); failed != nil {
+			return failed
+		}
+		err = s.attemptOnce(ctx)
+	}
+	return s.withhold(err)
+}
+
+func (s *Session) refreshCredentials(ctx context.Context) error {
+	creds, err := s.refresh(ctx)
+	if err != nil {
+		return s.withhold(fmt.Errorf("bitrix24: refresh: %w", err))
+	}
+	s.credMu.Lock()
+	defer s.credMu.Unlock()
+	engine.ApplyRefreshedCredentials(creds, &s.mediaURL, &s.roomData,
+		map[string]*string{authbx.CredentialKeyOrigin: &s.origin})
+	return nil
+}
+
+func (s *Session) credentials() (string, string, string) {
+	s.credMu.RLock()
+	defer s.credMu.RUnlock()
+	return s.mediaURL, s.roomData, s.origin
+}
+
+// withhold takes the conference and the join data out of an error's text.
+func (s *Session) withhold(err error) error {
+	if err == nil {
+		return nil
+	}
+	mediaURL, roomData, _ := s.credentials()
+	portal, alias, _ := strings.Cut(s.room, "/")
+	label, _, _ := strings.Cut(portal, ".")
+	secrets := []string{roomData, s.room, portal, label, alias}
+	if u, bad := url.Parse(mediaURL); bad == nil {
+		secrets = append(secrets, u.Hostname())
+	}
+	return authbx.Withhold(err, secrets...) //nolint:wrapcheck // Withhold keeps the chain
+}
+
+func (s *Session) newAPI() (*webrtc.API, error) {
+	apply, err := engine.NewPionSettings(s.pion.Options(engine.PionSettingsOptions{
+		Resolver:         s.resolver,
+		LoggerFactory:    logger.NewMaskedPionLoggerFactory(func(line string) string { return authbx.MaskText(line) }),
+		IPv4Only:         true,
+		ProxyDialer:      true,
+		DisableMulticast: true,
+	}))
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the shared builder already adds context
+	}
+	settings := webrtc.SettingEngine{}
+	if apply != nil {
+		apply(&settings)
+	}
+	if s.tune != nil {
+		s.tune(&settings)
+	}
+	media := &webrtc.MediaEngine{}
+	if err := media.RegisterDefaultCodecs(); err != nil {
+		return nil, fmt.Errorf("bitrix24: register codecs: %w", err)
+	}
+	registry := &interceptor.Registry{}
+	if err := webrtc.RegisterDefaultInterceptorsWithOptions(
+		media, registry, engine.DefaultInterceptorOptions()...,
+	); err != nil {
+		return nil, fmt.Errorf("bitrix24: register interceptors: %w", err)
+	}
+	return webrtc.NewAPI(webrtc.WithSettingEngine(settings), webrtc.WithMediaEngine(media),
+		webrtc.WithInterceptorRegistry(registry)), nil
+}
+
+// publish makes c the live attempt unless the session is over. An attempt it
+// replaces is ended.
+func (s *Session) publish(c *call) bool {
+	s.lifecycleMu.Lock()
+	if s.terminated.Load() {
+		s.lifecycleMu.Unlock()
+		return false
+	}
+	replaced := s.cur.Swap(c)
+	s.lifecycleMu.Unlock()
+	if replaced != nil {
+		replaced.teardown()
+	}
+	return true
+}
+
+func (s *Session) abandon(c *call) {
+	c.teardown()
+	s.cur.CompareAndSwap(c, nil)
+}
+
+func (s *Session) attemptOnce(ctx context.Context) error {
+	api, err := s.newAPI()
+	if err != nil {
+		return err
+	}
+	mediaURL, roomData, origin := s.credentials()
+	c := newCall(s.seq.Add(1), mediaURL, api, s.NewPlane())
+	if !s.publish(c) {
+		return ErrSessionClosed
+	}
+	if err := s.open(ctx, c, roomData, origin); err != nil {
+		s.abandon(c)
+		return err
+	}
+	if s.terminated.Load() {
+		s.abandon(c)
+		return ErrSessionClosed
+	}
+	return nil
+}
+
+// open dials the attempt's socket and waits for both peer connections.
+func (s *Session) open(ctx context.Context, c *call, roomData, origin string) error {
+	addr, err := signalURL(c.mediaURL, roomData)
+	if err != nil {
+		return err
+	}
+	sig, err := dialSignal(ctx, s.dialer, addr, signalHeader(origin))
+	if err != nil {
+		return err
+	}
+	if !c.setSignal(sig) {
+		return ErrSessionClosed
+	}
+	go func() {
+		sig.run(func(f serverFrame) { s.onFrame(c, f) })
+		c.fail(errSignalEnd)
+	}()
+	timer := time.NewTimer(joinTimeout)
+	defer timer.Stop()
+	select {
+	case <-c.ready:
+		return nil
+	case <-c.failed:
+		return c.failure()
+	case <-c.done():
+		return ErrSessionClosed
+	case <-timer.C:
+		return ErrJoinTimeout
+	case <-ctx.Done():
+		return fmt.Errorf("bitrix24: connect cancelled: %w", ctx.Err())
+	}
+}
+
+// Close leaves the conference and releases the session.
+func (s *Session) Close() error {
+	s.lifecycleMu.Lock()
+	s.terminated.Store(true)
+	s.closed.Store(true)
+	c := s.cur.Swap(nil)
+	s.lifecycleMu.Unlock()
+	s.closeOnce.Do(func() { close(s.closeCh) })
+	if c != nil {
+		c.teardown()
+	}
+	return nil
+}
+
+// WatchConnection services rejoin requests until ctx ends or the session
+// closes.
+func (s *Session) WatchConnection(ctx context.Context) {
+	s.Watch(ctx, s.closeCh)
+}
+
+// Reconnect asks the session to rejoin the conference.
+func (s *Session) Reconnect(reason string) {
+	if s.closed.Load() {
+		return
+	}
+	logger.Infof("bitrix24: reconnect requested: %s", authbx.MaskText(reason))
+	s.Request(s.closed.Load(), false)
+}
+
+// reconnect tears the attempt down and joins again on fresh credentials.
+func (s *Session) reconnect(ctx context.Context) error {
+	if s.closed.Load() {
+		return ErrSessionClosed
+	}
+	if c := s.cur.Swap(nil); c != nil {
+		c.teardown()
+	}
+	if err := s.join(ctx, true); err != nil {
+		return err
+	}
+	s.NotifyReconnect()
+	return nil
+}
+
+// signalEnded ends the session for good: the rejoins ran out.
+func (s *Session) signalEnded(reason string) {
+	logger.Warnf("bitrix24: session ended: %s", reason)
+	_ = s.Close()
+	s.SignalEnded(reason)
+}

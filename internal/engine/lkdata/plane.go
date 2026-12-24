@@ -39,11 +39,13 @@ type Plane struct {
 	// never comes back under this attempt, and what still arrives from it -
 	// a slow leg delivers a participant's last frames long after the room
 	// has reported it gone - does not put it back in the roster. names maps
-	// a peer id back to its key.
+	// a peer id back to its key and named a key to its peer id, so that an
+	// alias is computed once and not once a packet.
 	peersMu sync.RWMutex
 	peers   map[string]string
 	left    map[string]struct{}
 	names   map[string]string
+	named   map[string]string
 
 	// confirmed is the one remote key the tunnel handshake has
 	// authenticated, and it belongs to this connection attempt: the SFU
@@ -83,6 +85,7 @@ func NewPlane(timing relaywin.Timing) *Plane {
 		peers:      make(map[string]string),
 		left:       make(map[string]struct{}),
 		names:      make(map[string]string),
+		named:      make(map[string]string),
 		window:     make(chan struct{}),
 		win:        relaywin.New(timing),
 		relayPeers: make(map[string]*relayPeer),
@@ -324,17 +327,21 @@ func (p *Plane) sidOf(identity string) string {
 	return ""
 }
 
-// remember records the peer id the upper layer was handed for key.
-func (p *Plane) remember(name, key string) {
+// nameFor is the peer id of key, computed by nameOf the first time.
+//
+// ai-generated: nameFor.
+func (p *Plane) nameFor(key string, nameOf func(string) string) string {
 	p.peersMu.RLock()
-	_, known := p.names[name]
+	name, known := p.named[key]
 	p.peersMu.RUnlock()
 	if known {
-		return
+		return name
 	}
+	name = nameOf(key)
 	p.peersMu.Lock()
 	defer p.peersMu.Unlock()
-	p.names[name] = key
+	p.named[key], p.names[name] = name, key
+	return name
 }
 
 // keyOf is the key the peer id name stands for, among every key this attempt

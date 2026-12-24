@@ -23,6 +23,9 @@ const (
 	targetSubscriber = "SUBSCRIBER"
 
 	stateActive = "ACTIVE"
+
+	sdpOffer  = "offer"
+	sdpAnswer = "answer"
 )
 
 // frameKind is what one server frame says.
@@ -39,12 +42,14 @@ const (
 	framePong
 )
 
-//nolint:gochecknoglobals // the kinds' names, in order
-var kindNames = [...]string{"unknown", "join", "offer", "answer", "trickle", "update", "leave", "pong"}
+//nolint:gochecknoglobals,goconst // the kinds' names, in order
+var kindNames = [...]string{"unknown", "join", sdpOffer, sdpAnswer, "trickle", "update", "leave", "pong"}
 
 func (k frameKind) String() string { return kindNames[k] }
 
 // MarshalText names the kind in the vectors.
+//
+//nolint:unparam // the error is encoding.TextMarshaler's
 func (k frameKind) MarshalText() ([]byte, error) { return []byte(k.String()), nil }
 
 var (
@@ -53,8 +58,8 @@ var (
 
 	// reasonShape and keyShape keep what reaches a log line to the protocol's
 	// own words.
-	reasonShape = regexp.MustCompile(`^[A-Z_]{1,40}$`)  //nolint:gochecknoglobals // compiled pattern
-	keyShape    = regexp.MustCompile(`^[A-Za-z]{1,40}$`) //nolint:gochecknoglobals // compiled pattern
+	reasonShape = regexp.MustCompile(`^[A-Z_]{1,40}$`)
+	keyShape    = regexp.MustCompile(`^[A-Za-z]{1,40}$`)
 )
 
 // serverFrame is one decoded frame. Key names an unknown frame, when it is a
@@ -70,6 +75,8 @@ type serverFrame struct {
 }
 
 // joinInfo is what the media server's join says.
+//
+//nolint:tagliatelle // the service's camelCase wire names
 type joinInfo struct {
 	Identity     string               `json:"identity"`
 	SID          string               `json:"sid"`
@@ -92,6 +99,7 @@ type sdpBody struct {
 	SDP  string `json:"sdp"`
 }
 
+//nolint:tagliatelle // the service's camelCase wire names
 type trickleOut struct {
 	CandidateInit string `json:"candidateInit"`
 	Target        string `json:"target"`
@@ -108,20 +116,20 @@ func encode(v any) []byte {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	_ = enc.Encode(v)
+	_ = enc.Encode(v) //nolint:errchkjson // strings and numbers only
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 }
 
 func encodeOffer(sdp string) []byte {
 	return encode(struct {
 		Offer sdpBody `json:"offer"`
-	}{sdpBody{Type: "offer", SDP: sdp}})
+	}{sdpBody{Type: sdpOffer, SDP: sdp}})
 }
 
 func encodeAnswer(sdp string) []byte {
 	return encode(struct {
 		Answer sdpBody `json:"answer"`
-	}{sdpBody{Type: "answer", SDP: sdp}})
+	}{sdpBody{Type: sdpAnswer, SDP: sdp}})
 }
 
 func encodeTrickle(c webrtc.ICECandidateInit, target string) []byte {
@@ -130,6 +138,7 @@ func encodeTrickle(c webrtc.ICECandidateInit, target string) []byte {
 	}{trickleOut{CandidateInit: string(encode(c)), Target: target}})
 }
 
+//nolint:tagliatelle // the service's camelCase wire names
 func encodePing(ms int64) []byte {
 	return encode(struct {
 		Ping pingBody `json:"pingReq"`
@@ -161,9 +170,9 @@ func decodeSignal(key string, body json.RawMessage) (serverFrame, error) {
 	switch key {
 	case "join":
 		return decodeJoin(body)
-	case "offer":
+	case sdpOffer:
 		return decodeDescription(body, frameOffer, webrtc.SDPTypeOffer)
-	case "answer":
+	case sdpAnswer:
 		return decodeDescription(body, frameAnswer, webrtc.SDPTypeAnswer)
 	case "trickle":
 		return decodeTrickle(body)
@@ -183,6 +192,7 @@ func decodeSignal(key string, body json.RawMessage) (serverFrame, error) {
 	}
 }
 
+//nolint:tagliatelle // the service's camelCase wire names
 func decodeJoin(body json.RawMessage) (serverFrame, error) {
 	var join struct {
 		Participant       lkdata.Participant   `json:"participant"`
@@ -218,6 +228,7 @@ func decodeDescription(body json.RawMessage, kind frameKind, typ webrtc.SDPType)
 	return serverFrame{Kind: kind, SDP: &webrtc.SessionDescription{Type: typ, SDP: desc.SDP}}, nil
 }
 
+//nolint:tagliatelle // the service's camelCase wire names
 func decodeTrickle(body json.RawMessage) (serverFrame, error) {
 	var in struct {
 		CandidateInit string          `json:"candidateInit"`
@@ -249,6 +260,8 @@ func decodeTrickle(body json.RawMessage) (serverFrame, error) {
 }
 
 // member is a participant as the two roster signals name one.
+//
+//nolint:tagliatelle // the service's camelCase wire names
 type member struct {
 	UserID string `json:"userId"`
 	SID    string `json:"sid"`

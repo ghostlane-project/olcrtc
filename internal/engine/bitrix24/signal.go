@@ -87,7 +87,7 @@ func dialSignal(ctx context.Context, d *websocket.Dialer, addr string, h http.He
 		if u, bad := url.Parse(addr); bad == nil {
 			host = u.Hostname()
 		}
-		return nil, authbx.Withhold(err, addr, host)
+		return nil, authbx.Withhold(err, addr, host) //nolint:wrapcheck // Withhold keeps the chain
 	}
 	conn.SetReadLimit(readLimit)
 	s := &signal{conn: conn, done: make(chan struct{})}
@@ -100,10 +100,12 @@ func (s *signal) send(frame []byte) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	if err := s.conn.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
-		return authbx.Withhold(fmt.Errorf("bitrix24: signalling deadline: %w", err))
+		failed := fmt.Errorf("bitrix24: signalling deadline: %w", err)
+		return authbx.Withhold(failed) //nolint:wrapcheck // Withhold keeps the chain
 	}
 	if err := s.conn.WriteMessage(websocket.TextMessage, frame); err != nil {
-		return authbx.Withhold(fmt.Errorf("bitrix24: signalling write: %w", err))
+		failed := fmt.Errorf("bitrix24: signalling write: %w", err)
+		return authbx.Withhold(failed) //nolint:wrapcheck // Withhold keeps the chain
 	}
 	return nil
 }
