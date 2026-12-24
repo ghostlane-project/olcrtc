@@ -95,8 +95,14 @@ func TestReconnectorCoalescesAndGuardsRequests(t *testing.T) {
 	if got := r.Request(false, false); got != ReconnectCoalesced {
 		t.Fatalf("second request = %v, want coalesced", got)
 	}
+	if !r.ReconnectPending() {
+		t.Fatal("a queued request is not pending")
+	}
 	if !r.Drain() || r.Drain() {
 		t.Fatal("queue did not contain exactly one request")
+	}
+	if r.ReconnectPending() {
+		t.Fatal("a drained queue is still pending")
 	}
 }
 

@@ -286,8 +286,11 @@ func TestAnICERestartLoopTakesTheLinkDownAndRejoins(t *testing.T) {
 	if got := peer.accepted(); got != 2 {
 		t.Fatalf("the session answered %d restart offers, want the loop's third left unanswered", got)
 	}
-	if got := s.Request(false, false); got != engine.ReconnectCoalesced {
-		t.Fatalf("no rejoin was asked for: a fresh request was %v", got)
+	// The loss is reported first and the rejoin asked for right after it.
+	for end := time.Now().Add(2 * time.Second); !s.ReconnectPending(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("no rejoin was asked for")
+		}
 	}
 	// More restart offers from the same broken attempt report nothing new.
 	peer.reoffer(4)

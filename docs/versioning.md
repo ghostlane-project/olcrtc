@@ -48,6 +48,7 @@ full list.
 
 | Version | Commit | Date | Ships in |
 |---|---|---|---|
+| v0.20.0 | `04e465c9` | 2026-12-24 | a server build, `v0.20.0` (a new carrier: Bitrix24, `bitrix24` over `datachannel`: the server hosts a conference with a token pair it is handed, clients join it as guests; the install script's default build, #96) |
 | v0.19.0 | `ff6a3511` | 2026-12-20 | the install script's default build (`install.sh` downloads no helper binary and writes the config 0600; the signalling WebSockets of dion, maxcalls and vkcalls have an 8 MiB read limit; the egress policy also refuses the host's own interface addresses, #94) |
 | v0.18.0 | `8e99b6fc` | 2026-12-18 | a server build, `v0.18.0` (a new carrier: VK Teams, `vkteams` over `vp8channel`, also accepted as `myteam`; both ends join as guests with the call's join link, #90, #91) |
 | v0.17.0 | `00189eff` | 2026-12-03 | a server build, `v0.17.0` (a new carrier: Kontur Talk, `ktalk` over `datachannel` on the Jitsi engine, both ends guests; the Jitsi relay window sized per leg; numbered Talk frames, #88) |

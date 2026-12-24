@@ -162,6 +162,9 @@ func (r *Reconnector) Request(closed, reconnecting bool) ReconnectRequest {
 	}
 }
 
+// ReconnectPending says whether a request waits in the queue, without adding one.
+func (r *Reconnector) ReconnectPending() bool { return len(r.reconnectQueue()) > 0 }
+
 // Watch services reconnect requests until the context or done signal ends.
 func (r *Reconnector) Watch(ctx context.Context, done <-chan struct{}) {
 	for {
