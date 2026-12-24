@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -36,20 +35,12 @@ const (
 	hostRetry = 3 * time.Second
 	hostWait  = time.Minute
 
-	// pageStall is the quiet a page read is given up after, pageTries how
-	// often it is asked and pageLimit what all of them may take.
-	pageStall = 4 * time.Second
-	pageTries = 3
-	pageLimit = 30 * time.Second
-
 	stepPage     = "conference page"
 	stepRegister = "register"
 	stepJoin     = "join call"
 )
 
 var (
-	errStalled = errors.New("no bytes arrived")
-
 	conferenceRE = regexp.MustCompile(`conferenceId:\s*'([^']+)'`)
 	chatRE       = regexp.MustCompile(`chatId:\s*'([^']+)'`)
 	aliasFieldRE = regexp.MustCompile(`alias:\s*'([^']+)'`)
@@ -244,36 +235,21 @@ func (f *flight) request(ctx context.Context, method, pathQuery, form string) (*
 	return req, nil
 }
 
-// page loads the conference page. It is large, and from some networks some of
-// the portal's addresses stop sending part of the way (measured 12-24): a
-// read that goes quiet is given up and asked again on a new connection, which
-// normally reaches another address. A slow page that keeps coming is read to
-// its end.
 func (f *flight) page(ctx context.Context, client *http.Client) (GuestPage, error) {
-	ctx, cancel := context.WithTimeout(ctx, pageLimit)
-	defer cancel()
-	var (
-		got     reply
-		stalled bool
-		err     error
-	)
-	for range pageTries {
-		got, stalled, err = f.askPage(ctx, client)
-		if !stalled || ctx.Err() != nil {
-			break
-		}
-	}
+	status, body, err := LoadPage(ctx, client, f.p.stall, func(ctx context.Context) (*http.Request, error) {
+		return f.request(ctx, http.MethodGet, "/video/"+f.room.Alias, "")
+	})
 	if err != nil {
 		return GuestPage{}, err
 	}
-	switch got.status {
+	switch status {
 	case http.StatusOK:
 	case http.StatusNotFound:
-		return GuestPage{}, badStatus(ErrConferenceGone, stepPage, got.status)
+		return GuestPage{}, badStatus(ErrConferenceGone, stepPage, status)
 	default:
-		return GuestPage{}, badStatus(ErrUnreachable, stepPage, got.status)
+		return GuestPage{}, badStatus(ErrUnreachable, stepPage, status)
 	}
-	page := ReadGuestPage(got.body)
+	page := ReadGuestPage(body)
 	f.hide(page.ConferenceID, page.ChatID, page.Alias, page.SessID)
 	if page.ConferenceID == "" || page.ChatID == "" || page.SessID == "" {
 		return GuestPage{}, fmt.Errorf("%w: %s: %w", ErrUnreachable, stepPage, errBadAnswer)
@@ -282,49 +258,6 @@ func (f *flight) page(ctx context.Context, client *http.Client) (GuestPage, erro
 		page.Alias = f.room.Alias
 	}
 	return page, nil
-}
-
-// askPage is one try at the page. stalled says it failed for want of bytes.
-func (f *flight) askPage(ctx context.Context, client *http.Client) (reply, bool, error) {
-	quiet := f.p.stall
-	if quiet == 0 {
-		quiet = pageStall
-	}
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	timer := time.AfterFunc(quiet, func() { cancel(errStalled) })
-	defer timer.Stop()
-	req, err := f.request(ctx, http.MethodGet, "/video/"+f.room.Alias, "")
-	if err != nil {
-		return reply{}, false, err
-	}
-	// The connection is not used again: over HTTP/2 giving a request up would
-	// otherwise leave the next one on the same silent connection.
-	req.Close = true
-	unbounded := *client
-	unbounded.Timeout = 0 // the quiet rule and pageLimit bound it
-	got, err := sendThrough(&unbounded, req, stepPage, func(body io.Reader) io.Reader {
-		timer.Reset(quiet)
-		return &kicking{r: body, kick: func() { timer.Reset(quiet) }}
-	})
-	if err != nil && errors.Is(context.Cause(ctx), errStalled) {
-		return reply{}, true, fmt.Errorf("%w: %s: %w", ErrUnreachable, stepPage, errStalled)
-	}
-	return got, false, err
-}
-
-// kicking says so at every read that brought something.
-type kicking struct {
-	r    io.Reader
-	kick func()
-}
-
-func (k *kicking) Read(p []byte) (int, error) {
-	n, err := k.r.Read(p)
-	if n > 0 {
-		k.kick()
-	}
-	return n, err //nolint:wrapcheck // a reader hands io.EOF on as it is
 }
 
 // formBody encodes name and value pairs in the order given, as the page does.

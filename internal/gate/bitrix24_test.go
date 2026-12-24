@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -118,6 +119,8 @@ type fakePortal struct {
 	srv *httptest.Server
 	// refuse answers every getCallToken with this status, when not zero.
 	refuse int
+	// stalls is how many page requests stop part of the way.
+	stalls atomic.Int32
 
 	mu     sync.Mutex
 	mints  int
@@ -134,6 +137,12 @@ func startPortal(t *testing.T) *fakePortal {
 }
 
 func (f *fakePortal) serve(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && f.stalls.Add(-1) >= 0 {
+		_, _ = io.WriteString(w, fakeGuestPageBody[:8])
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	cookie := r.Header.Get("Cookie")
@@ -234,6 +243,29 @@ func TestMintWritesAPrivatePairFile(t *testing.T) {
 	}
 	if !slices.Equal(portal.seen, []string{fakeSessid, fakeRenewed}) {
 		t.Fatalf("getCallToken carried %q, want the page's token, then the renewed one", portal.seen)
+	}
+	portal.check(t)
+}
+
+// ai-generated: this test. Some of the portal's addresses stop part of the
+// way: the mint asks again instead of failing the whole run.
+func TestAMintSurvivesAPageThatStalls(t *testing.T) {
+	t.Parallel()
+	portal := startPortal(t)
+	portal.stalls.Store(1)
+	room, err := authBitrix24.ParseRoom(fakeBitrix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := minter{client: *portal.client(t), room: room, session: fakeSession, stall: 300 * time.Millisecond}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	pair, err := m.pair(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pair.CallToken != fakeCallToken || portal.stalls.Load() >= 0 {
+		t.Fatalf("pair %+v after %d stalls left", pair, portal.stalls.Load())
 	}
 	portal.check(t)
 }

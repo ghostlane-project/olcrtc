@@ -46,6 +46,7 @@ type minter struct {
 	client  http.Client
 	room    authBitrix24.Room
 	session string
+	stall   time.Duration // 0 is the usual quiet a page read is given up after
 }
 
 // mintPair asks the portal for a host's pair of the room with the signed-in
@@ -103,20 +104,24 @@ func turnedAway(status int) bool {
 	return status >= 300 && status < 500 && !later
 }
 
+// page loads the conference page, with the engine's own rule for a portal
+// address that stops part of the way.
 func (m *minter) page(ctx context.Context, cookie string) (authBitrix24.GuestPage, int, error) {
-	status, body, err := m.send(ctx, http.MethodGet, "/video/"+m.room.Alias, "", cookie, "")
+	status, body, err := authBitrix24.LoadPage(ctx, &m.client, m.stall,
+		func(ctx context.Context) (*http.Request, error) {
+			return m.request(ctx, http.MethodGet, "/video/"+m.room.Alias, "", cookie, "")
+		})
 	if err != nil {
-		return authBitrix24.GuestPage{}, 0, err
+		return authBitrix24.GuestPage{}, 0, fmt.Errorf("%w: %w", errMint, err)
 	}
 	return authBitrix24.ReadGuestPage(body), status, nil
 }
 
-// send does one request as the browser on the portal's page would. The URL,
-// which holds the session id, is taken out of a transport error.
-func (m *minter) send(ctx context.Context, method, pathQuery, form, cookie, csrf string) (int, []byte, error) {
+// request builds one request as the browser on the portal's page would.
+func (m *minter) request(ctx context.Context, method, pathQuery, form, cookie, csrf string) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, method, m.room.Origin()+pathQuery, strings.NewReader(form))
 	if err != nil {
-		return 0, nil, fmt.Errorf("%w: build request: %w", errMint, err)
+		return nil, fmt.Errorf("%w: build request: %w", errMint, err)
 	}
 	authBitrix24.BrowserHeaders(req.Header, m.room.Origin(), form != "")
 	if cookie != "" {
@@ -124,6 +129,16 @@ func (m *minter) send(ctx context.Context, method, pathQuery, form, cookie, csrf
 	}
 	if csrf != "" {
 		req.Header.Set("X-Bitrix-Csrf-Token", csrf)
+	}
+	return req, nil
+}
+
+// post sends one form with the session. The URL, which holds the session id,
+// is taken out of a transport error.
+func (m *minter) post(ctx context.Context, pathQuery, form, csrf string) (int, []byte, error) {
+	req, err := m.request(ctx, http.MethodPost, pathQuery, form, m.session, csrf)
+	if err != nil {
+		return 0, nil, err
 	}
 	resp, err := m.client.Do(req)
 	if err != nil {
@@ -167,7 +182,7 @@ func (m *minter) token(ctx context.Context, chatID, sessid string) (authBitrix24
 	for range 2 {
 		query := "action=" + mintAction + "&sessid=" + url.QueryEscape(sessid)
 		form := url.Values{"chatId": {chatID}, "sessid": {sessid}}.Encode()
-		status, body, err = m.send(ctx, http.MethodPost, mintPath+"?"+query, form, m.session, sessid)
+		status, body, err = m.post(ctx, mintPath+"?"+query, form, sessid)
 		if err != nil {
 			return authBitrix24.Pair{}, err
 		}

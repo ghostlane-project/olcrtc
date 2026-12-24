@@ -1,0 +1,93 @@
+package bitrix24
+
+// ai-generated: the whole file.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+)
+
+const (
+	// pageStall is the quiet a page read is given up after, pageTries how
+	// often it is asked and pageLimit what all of them may take.
+	pageStall = 4 * time.Second
+	pageTries = 3
+	pageLimit = 30 * time.Second
+)
+
+var errStalled = errors.New("no bytes arrived")
+
+// LoadPage loads a conference page and returns its status and body. The page
+// is large, and from some networks some of the portal's addresses stop
+// sending part of the way (measured 12-24): a read that goes quiet for stall
+// is given up and asked again on a new connection, which normally reaches
+// another address. A slow page that keeps coming is read to its end. A stall
+// of 0 is the usual one; request builds the request of one try.
+func LoadPage(
+	ctx context.Context, client *http.Client, stall time.Duration,
+	request func(ctx context.Context) (*http.Request, error),
+) (int, []byte, error) {
+	if stall == 0 {
+		stall = pageStall
+	}
+	ctx, cancel := context.WithTimeout(ctx, pageLimit)
+	defer cancel()
+	var (
+		got     reply
+		stalled bool
+		err     error
+	)
+	for range pageTries {
+		got, stalled, err = askPage(ctx, client, stall, request)
+		if !stalled || ctx.Err() != nil {
+			break
+		}
+	}
+	return got.status, got.body, err
+}
+
+// askPage is one try at the page. stalled says it failed for want of bytes.
+func askPage(
+	ctx context.Context, client *http.Client, stall time.Duration,
+	request func(ctx context.Context) (*http.Request, error),
+) (reply, bool, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	timer := time.AfterFunc(stall, func() { cancel(errStalled) })
+	defer timer.Stop()
+	req, err := request(ctx)
+	if err != nil {
+		return reply{}, false, err
+	}
+	// The connection is not used again: over HTTP/2 giving a request up would
+	// otherwise leave the next one on the same silent connection.
+	req.Close = true
+	unbounded := *client
+	unbounded.Timeout = 0 // the quiet rule and pageLimit bound it
+	got, err := sendThrough(&unbounded, req, stepPage, func(body io.Reader) io.Reader {
+		timer.Reset(stall)
+		return &kicking{r: body, kick: func() { timer.Reset(stall) }}
+	})
+	if err != nil && errors.Is(context.Cause(ctx), errStalled) {
+		return reply{}, true, fmt.Errorf("%w: %s: %w", ErrUnreachable, stepPage, errStalled)
+	}
+	return got, false, err
+}
+
+// kicking says so at every read that brought something.
+type kicking struct {
+	r    io.Reader
+	kick func()
+}
+
+func (k *kicking) Read(p []byte) (int, error) {
+	n, err := k.r.Read(p)
+	if n > 0 {
+		k.kick()
+	}
+	return n, err //nolint:wrapcheck // a reader hands io.EOF on as it is
+}
