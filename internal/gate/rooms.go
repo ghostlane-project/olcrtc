@@ -17,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/openlibrecommunity/olcrtc/internal/auth"
+	authBitrix24 "github.com/openlibrecommunity/olcrtc/internal/auth/bitrix24"
 	authSaluteJazz "github.com/openlibrecommunity/olcrtc/internal/auth/salutejazz"
 )
 
@@ -313,6 +314,22 @@ func ktalkSpaceNames(provider, room string) []string {
 	return []string{host, label}
 }
 
+// bitrix24Names is the portal's host, its first label and the alias of a
+// Bitrix24 room link, or nothing for another provider or a room that is none.
+//
+// ai-generated: this function.
+func bitrix24Names(provider, room string) []string {
+	if provider != providerBitrix24 {
+		return nil
+	}
+	r, err := authBitrix24.ParseRoom(room)
+	if err != nil {
+		return nil
+	}
+	label, _, _ := strings.Cut(r.Portal, ".")
+	return []string{r.Portal, label, r.Alias}
+}
+
 // Secrets lists what of the endpoint must never leave a run: the room as
 // given; its last path segment, as it is and cut at a query or a fragment,
 // where each differs (the part the engine logs on its own, e.g. "joining
@@ -345,6 +362,8 @@ func (e Endpoint) Secrets() []string {
 	// ai-generated: a Kontur Talk space's host and its label, which an error
 	// of a dial may name.
 	out = appendMissing(out, ktalkSpaceNames(e.Provider, e.Room)...)
+	// ai-generated: a Bitrix24 portal, its label and the alias likewise.
+	out = appendMissing(out, bitrix24Names(e.Provider, e.Room)...)
 	if owner := mtsLinkOwner(e.Provider, e.Room); owner != "" && !slices.Contains(out, owner) {
 		out = append(out, owner)
 	}

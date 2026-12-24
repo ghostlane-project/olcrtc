@@ -217,3 +217,22 @@ func TestScrubMasksATalkSessionTokenWithNoSecretsKnown(t *testing.T) {
 		t.Errorf("Scrub changed ordinary text: %q", got)
 	}
 }
+
+// ai-generated: what a Bitrix24 session leaves in a log is masked whatever
+// the run knows.
+func TestScrubMasksBitrix24WithNoSecretsKnown(t *testing.T) {
+	const token = "eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyIjoxfQ.dXNlci1zaWc"
+	in := "dial wss://media.example.test/rtc?protocol=8&roomData=cm9vbS1kYXRhLWV4YW1wbGU " +
+		`{"roomData":"cm9v"} ` + token + " https://acme.bitrix24.ru/video/abcd1234 " +
+		"X-Olcrtc-Pair-Key: 00112233445566778899aabbccddeeff https://acme.bitrix24.com.br/x"
+	out := Scrub(in)
+	for _, leak := range []string{"cm9v", token, "acme", ".br/", "abcd1234", "00112233445566778899aabbccddeeff"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("Scrub left %q in %q", leak, out)
+		}
+	}
+	const plain = "bitrix24: ICE connected over a relay pair, via https://slb.bitrix24.tech/v2/join"
+	if got := Scrub(plain); got != plain {
+		t.Errorf("Scrub(%q) = %q, want it unchanged", plain, got)
+	}
+}

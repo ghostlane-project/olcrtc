@@ -77,6 +77,7 @@ const (
 	providerKtalk      = "ktalk"
 	providerMAX        = "max"
 	providerVkTeams    = "vkteams" // ai-generated: the constant (vkteams carrier)
+	providerBitrix24   = "bitrix24"
 
 	transportData  = "datachannel"
 	transportVideo = "videochannel"
