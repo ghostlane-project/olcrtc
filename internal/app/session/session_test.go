@@ -779,10 +779,6 @@ func TestValidateKtalkNeedsDataChannel(t *testing.T) {
 // ai-generated: what a bitrix24 session may say, on each side.
 func TestValidateBitrix24(t *testing.T) {
 	RegisterDefaults()
-	// The provider itself is registered with its engine; a stand-in does here.
-	if !slices.Contains(enginebuiltin.Available(), "bitrix24") {
-		enginebuiltin.Register("bitrix24", nil)
-	}
 	old := lookupEnv
 	t.Cleanup(func() { lookupEnv = old })
 

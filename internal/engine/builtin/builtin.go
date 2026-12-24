@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/openlibrecommunity/olcrtc/internal/auth"
+	authBitrix24 "github.com/openlibrecommunity/olcrtc/internal/auth/bitrix24"
 	authDion "github.com/openlibrecommunity/olcrtc/internal/auth/dion"
 	authJitsi "github.com/openlibrecommunity/olcrtc/internal/auth/jitsi"
 	authKtalk "github.com/openlibrecommunity/olcrtc/internal/auth/ktalk"
@@ -25,6 +26,7 @@ import (
 	authVkTeams "github.com/openlibrecommunity/olcrtc/internal/auth/vkteams"
 	authWBStream "github.com/openlibrecommunity/olcrtc/internal/auth/wbstream"
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
+	engineBitrix24 "github.com/openlibrecommunity/olcrtc/internal/engine/bitrix24"
 	engineDion "github.com/openlibrecommunity/olcrtc/internal/engine/dion"
 	"github.com/openlibrecommunity/olcrtc/internal/engine/goolom"
 	engineJitsi "github.com/openlibrecommunity/olcrtc/internal/engine/jitsi"
@@ -125,8 +127,8 @@ func Available() []string {
 }
 
 // RegisterDefaults wires the built-in providers: jitsi, telemost, wbstream,
-// salutejazz, vkcalls, mtslink, dion, ktalk, max, vkteams and "none" (direct
-// engine access).
+// salutejazz, vkcalls, mtslink, dion, ktalk, max, vkteams, bitrix24 and "none"
+// (direct engine access).
 func RegisterDefaults() {
 	registerLivekitEngine()
 	engine.Register("goolom", goolom.New)
@@ -137,6 +139,8 @@ func RegisterDefaults() {
 	engine.Register("mtslink", engineMtsLink.New)
 	engine.Register("dion", engineDion.New)
 	engine.Register("max", engineMaxCalls.New)
+	// ai-generated: the Bitrix24 engine.
+	engine.Register("bitrix24", engineBitrix24.New)
 	register("wbstream", authWBStream.Provider{})
 	register("telemost", authTelemost.Provider{})
 	register("jitsi", authJitsi.Provider{})
@@ -148,6 +152,8 @@ func RegisterDefaults() {
 	register("dion", authDion.New())
 	register("ktalk", authKtalk.New())
 	register("max", authMaxCalls.Provider{})
+	// ai-generated: the Bitrix24 provider.
+	register("bitrix24", authBitrix24.New())
 	register("none", nil)
 }
 
