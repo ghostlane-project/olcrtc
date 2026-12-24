@@ -41,3 +41,11 @@ func TestMaskTextMasksAddressesAndKeepsVersions(t *testing.T) {
 		t.Errorf("once = %q", once)
 	}
 }
+
+// ai-generated: this test. A dial or lookup error writes "address:port: why".
+func TestMaskTextTakesAnAddressBeforeItsPortAndColonWhole(t *testing.T) {
+	got := MaskText("lookup host on 192.0.2.10:53: no such host")
+	if got != "lookup host on <addr>:53: no such host" {
+		t.Fatalf("MaskText = %q", got)
+	}
+}

@@ -83,6 +83,13 @@ type Provider struct {
 // New returns a Bitrix24 auth provider.
 func New() *Provider { return &Provider{} }
 
+// NewWithClient is New over the caller's HTTP client instead of the protected
+// one, which is how a test outside this package stands in for the portal, the
+// load balancer and the platform.
+//
+// ai-generated: NewWithClient.
+func NewWithClient(client *http.Client) *Provider { return &Provider{client: client} }
+
 // Engine reports which engine consumes credentials from this provider.
 func (*Provider) Engine() string { return "bitrix24" }
 

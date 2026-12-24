@@ -10,6 +10,7 @@ import (
 
 	"github.com/pion/webrtc/v4"
 
+	authbx "github.com/openlibrecommunity/olcrtc/internal/auth/bitrix24"
 	"github.com/openlibrecommunity/olcrtc/internal/engine/lkdata"
 	"github.com/openlibrecommunity/olcrtc/internal/logger"
 )
@@ -41,6 +42,11 @@ type call struct {
 	servers []webrtc.ICEServer
 	waiting map[string][]webrtc.ICECandidateInit
 
+	// hiddenMu owns hidden, what no line of this attempt's pion may say. It
+	// is a lock of its own: pion logs from places that hold the call's.
+	hiddenMu sync.RWMutex
+	hidden   []string
+
 	mu       sync.Mutex
 	sig      *signal
 	pub, sub *webrtc.PeerConnection
@@ -54,12 +60,39 @@ type call struct {
 	once sync.Once
 }
 
-func newCall(n uint64, mediaURL string, api *webrtc.API, plane *lkdata.Plane) *call {
+func newCall(n uint64, mediaURL string, plane *lkdata.Plane) *call {
 	return &call{
-		n: n, mediaURL: mediaURL, api: api, plane: plane,
+		n: n, mediaURL: mediaURL, plane: plane,
 		ready: make(chan struct{}), failed: make(chan struct{}),
 		waiting: make(map[string][]webrtc.ICECandidateInit),
 	}
+}
+
+// hide adds values no line of this attempt's pion may say.
+func (c *call) hide(values ...string) {
+	c.hiddenMu.Lock()
+	defer c.hiddenMu.Unlock()
+	c.hidden = append(c.hidden, values...)
+}
+
+// hideServers hides each ICE server's host and credential. The hosts the
+// service names are public, but the rule is one rule.
+func (c *call) hideServers(servers []webrtc.ICEServer) {
+	for _, srv := range servers {
+		if credential, ok := srv.Credential.(string); ok {
+			c.hide(credential)
+		}
+		for _, u := range srv.URLs {
+			c.hide(iceHost(u))
+		}
+	}
+}
+
+// mask is what every line of this attempt's pion goes through.
+func (c *call) mask(line string) string {
+	c.hiddenMu.RLock()
+	defer c.hiddenMu.RUnlock()
+	return authbx.MaskText(line, c.hidden...)
 }
 
 // done is closed once the attempt is torn down.
@@ -232,6 +265,7 @@ func (s *Session) onJoin(c *call, j *joinInfo) error {
 		return errNoSID
 	}
 	c.servers = j.ICEServers
+	c.hideServers(j.ICEServers) // before the first peer connection that logs them
 	c.plane.SetLocal(j.SID)
 	c.plane.ApplyParticipants(j.Others)
 	s.noteSite(c.mediaURL)

@@ -250,10 +250,10 @@ func (s *Session) withhold(err error) error {
 	return authbx.Withhold(err, secrets...) //nolint:wrapcheck // Withhold keeps the chain
 }
 
-func (s *Session) newAPI() (*webrtc.API, error) {
+func (s *Session) newAPI(mask func(string) string) (*webrtc.API, error) {
 	apply, err := engine.NewPionSettings(s.pion.Options(engine.PionSettingsOptions{
 		Resolver:         s.resolver,
-		LoggerFactory:    logger.NewMaskedPionLoggerFactory(func(line string) string { return authbx.MaskText(line) }),
+		LoggerFactory:    logger.NewMaskedPionLoggerFactory(mask),
 		IPv4Only:         true,
 		ProxyDialer:      true,
 		DisableMulticast: true,
@@ -304,12 +304,17 @@ func (s *Session) abandon(c *call) {
 }
 
 func (s *Session) attemptOnce(ctx context.Context) error {
-	api, err := s.newAPI()
+	mediaURL, roomData, origin := s.credentials()
+	c := newCall(s.seq.Add(1), mediaURL, s.NewPlane())
+	c.hide(roomData)
+	if u, bad := url.Parse(mediaURL); bad == nil {
+		c.hide(u.Hostname())
+	}
+	api, err := s.newAPI(c.mask)
 	if err != nil {
 		return err
 	}
-	mediaURL, roomData, origin := s.credentials()
-	c := newCall(s.seq.Add(1), mediaURL, api, s.NewPlane())
+	c.api = api
 	if !s.publish(c) {
 		return ErrSessionClosed
 	}

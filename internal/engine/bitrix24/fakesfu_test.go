@@ -64,6 +64,8 @@ type fakeSFU struct {
 	pingInterval, pingTimeout int
 	// talks makes every connection say something five times a second.
 	talks bool
+	// ice is the ICE servers the next joins name.
+	ice []any
 }
 
 type fakeConn struct {
@@ -222,11 +224,12 @@ func (c *fakeConn) welcome(others []*fakeConn) {
 	}
 	c.fake.mu.Lock()
 	interval, timeout := c.fake.pingInterval, c.fake.pingTimeout
+	ice := append([]any{}, c.fake.ice...)
 	c.fake.mu.Unlock()
 	c.send(map[string]any{"joinResponse": map[string]any{}})
 	c.send(map[string]any{"join": map[string]any{
 		"participant":       map[string]any{"identity": c.identity, "sid": c.sid},
-		"otherParticipants": list, "iceServers": []any{},
+		"otherParticipants": list, "iceServers": ice,
 		"pingInterval": interval, "pingTimeout": timeout,
 	}})
 }
@@ -571,4 +574,10 @@ func (f *fakeSFU) participantBack(identity string) {
 	for _, c := range f.others(identity) {
 		c.send(joinedFrame(identity, sid))
 	}
+}
+
+func (f *fakeSFU) iceServers(servers ...any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ice = servers
 }

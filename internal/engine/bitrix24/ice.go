@@ -3,6 +3,7 @@ package bitrix24
 // ai-generated: the whole file.
 
 import (
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -30,6 +31,16 @@ func iceConfig(servers []webrtc.ICEServer) webrtc.Configuration {
 		config.ICETransportPolicy = webrtc.ICETransportPolicyRelay
 	}
 	return config
+}
+
+// iceHost is the host of a stun or turn URL, "" when it has none.
+func iceHost(u string) string {
+	_, rest, _ := strings.Cut(u, ":")
+	rest, _, _ = strings.Cut(rest, "?")
+	if host, _, err := net.SplitHostPort(rest); err == nil {
+		return host
+	}
+	return rest
 }
 
 // logPair says once per attempt what kind of pair ICE connected over: the

@@ -8,10 +8,15 @@ import (
 	"strings"
 )
 
-const withheldMark = "<withheld>"
+const (
+	withheldMark = "<withheld>"
+	addrMark     = "<addr>"
+)
 
 // masks run in this order: the join data before the JWT shape it may have, IPv6
-// before the IPv4 tail it may hold.
+// before the IPv4 tail it may hold. An IPv6 match cannot begin inside a dotted
+// address: "192.0.2.10:53:" would otherwise lose its last octet and port to it
+// and leave the other three.
 //
 //nolint:gochecknoglobals // compiled patterns, no state
 var masks = []struct {
@@ -22,8 +27,9 @@ var masks = []struct {
 	{regexp.MustCompile(`"roomData"\s*:\s*"[^"]*"`), `"roomData":"` + withheldMark + `"`},
 	{regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`), "<token>"},
 	{regexp.MustCompile(`(?i)[a-z0-9-]+\.bitrix24\.(com\.br|com\.tr|ru|by|kz|com|de|eu|es|fr|it|pl|uk|in)\b`), "<portal>"},
-	{regexp.MustCompile(`(?i)(?:[0-9a-f]{0,4}:){2,}(?:(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{0,4})`), "<addr>"},
-	{regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`), "<addr>"},
+	{regexp.MustCompile(`(?i)(^|[^.0-9a-f])(?:[0-9a-f]{0,4}:){2,}(?:(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{0,4})`),
+		"${1}" + addrMark},
+	{regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`), addrMark},
 }
 
 // MaskText takes the secrets, in plain and query-escaped form, and everything
