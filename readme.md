@@ -29,7 +29,7 @@
 <p align="center"><a href="readme.ru.md">RU</a> / <b>EN</b></p>
 
 
-`olcRTC` (OpenLibreCommunity RTC) is an encrypted TCP-over-WebRTC tunnel. Traffic is disguised as an ordinary video call on allowed services (Jitsi, Yandex Telemost, WbStream, Sber SaluteJazz, VK Calls, MTS Link, DION, Kontur Talk). Inside there is XChaCha20-Poly1305 encryption and smux multiplexing over WebRTC data/video channels.
+`olcRTC` (OpenLibreCommunity RTC) is an encrypted TCP-over-WebRTC tunnel. Traffic is disguised as an ordinary video call on allowed services (Jitsi, Yandex Telemost, WbStream, Sber SaluteJazz, VK Calls, MTS Link, DION, Kontur Talk, Bitrix24). Inside there is XChaCha20-Poly1305 encryption and smux multiplexing over WebRTC data/video channels.
 
 Status: **Beta**
 
@@ -93,6 +93,7 @@ to tell its users apart, and a phone is not a server.
 | mtslink engine and auth provider | MTS Link, joined as a guest with an endless meeting's link. Its SFU forwards VP9 and no VP8, so `vp8channel` rides it dressed as VP9. |
 | dion engine and auth provider | DION video meetings (dion.vc), joined as a guest with a meeting link, over `vp8channel`. DION ends a call about every 90 minutes, sometimes sooner, and the engine rejoins at once. |
 | ktalk auth provider | Kontur Talk (`https://acme.ktalk.ru/abcdefghijkl`), a stock Jitsi behind the space's guest-session API, joined as a guest with a room link, over `datachannel` through the Jitsi engine. |
+| bitrix24 auth provider | Bitrix24 (`https://acme.bitrix24.ru/video/abcd1234`), a video conference of a portal: the server joins as the call's host with a pair of tokens it is handed, the client as a guest by the link, over `datachannel` through the Bitrix24 engine. |
 | vkteams auth provider and engine | VK Teams video calls (Myteam, Mail.ru), joined as a guest with the call's join link, over `videochannel`; the vkcalls engine parameterized for the `VK_TEAMS` client profile, no account anywhere in the chain. |
 | A DTLS ClientHello profile | `dtls.profile`, and `SetDTLSProfile` on mobile. `off`, the default, keeps the WebRTC library's own handshake; `chrome-linux-138-compat-v1` opens it the way Chrome 138 does. Experimental: Ghostlane offers it as a switch, off by default. |
 | A relay window for SaluteJazz | LiveKit 1.5.3, which SaluteJazz runs, acknowledges at once and queues toward each subscriber without a limit, so on a slow Sber leg the tunnel's control frames waited behind a stream window of data and liveness closed sessions that were alive. Each destination now gets a window sized by the sender to the best rate its leg showed in the last ten seconds times three seconds, between 16 and 192 KiB. It is armed only when both ends mark it in the handshake, so an older peer is served as before. |
@@ -109,7 +110,7 @@ Changes that belong upstream are prepared as pull requests against it — the
 
 ## Features
 
-- **Providers:** `jitsi`, `telemost`, `wbstream`, `salutejazz`, `vkcalls`, `mtslink`, `dion`, `ktalk`, `vkteams`
+- **Providers:** `jitsi`, `telemost`, `wbstream`, `salutejazz`, `vkcalls`, `mtslink`, `dion`, `ktalk`, `bitrix24`, `vkteams`
 - **Transports:** `datachannel`, `vp8channel`, `seichannel`, `videochannel`
 - **Platforms:** Linux, macOS, Windows, Android (gomobile), embeddable Go library
 - **Public Go packages:** `pkg/olcrtc/client`, `pkg/olcrtc/tunnel`, `pkg/olcrtc/engineconn`

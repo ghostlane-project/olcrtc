@@ -10,10 +10,13 @@ service. A client (`olcrtc` in `cnc` mode, or the library under `mobile/` and
 `pkg/` that Ghostlane embeds on Android, iOS, macOS, Windows and Linux) serves
 SOCKS5 to local apps and carries their TCP streams and UDP datagrams through a
 room on a meeting service (a carrier: Jitsi, Yandex Telemost, WB Stream,
-SaluteJazz, VK Calls, MTS Link, DION, Kontur Talk, MAX) to a server (`olcrtc` in `srv` mode)
+SaluteJazz, VK Calls, MTS Link, DION, Kontur Talk, Bitrix24, MAX) to a server (`olcrtc` in `srv` mode)
 in the same room, which dials the destinations. DION is joined as an anonymous
 guest at both ends, so neither holds a DION account or secret. Kontur Talk is
 joined as a guest too, through the space's guest-session API.
+In a Bitrix24 conference the client is a guest and the server is the call's host:
+it joins with a pair of tokens it is handed over https (the key for asking comes
+from the environment) or in a private file, never with an account of the portal.
 
 ```text
 app -> SOCKS5 -> olcrtc cnc -> carrier's SFU (room) -> olcrtc srv -> internet

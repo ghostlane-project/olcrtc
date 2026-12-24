@@ -56,8 +56,10 @@ Ready-made examples:
 | YAML path | Meaning |
 |---|---|
 | `mode` | `srv`, `cnc` or `gen` |
-| `auth.provider` | `jitsi`, `telemost`, `wbstream`, `salutejazz`, `vkcalls`, `mtslink`, `dion`, `ktalk`, `max`, `vkteams`, `none` |
+| `auth.provider` | `jitsi`, `telemost`, `wbstream`, `salutejazz`, `vkcalls`, `mtslink`, `dion`, `ktalk`, `bitrix24`, `max`, `vkteams`, `none` |
 | `auth.token` | optional pre-issued provider account token |
+| `auth.pair_url` | server only, `bitrix24` only: an https URL the server asks for the host pair at a join; `POST` with the body `{"room":"acme.bitrix24.ru/abcd1234"}` and the key from the environment variable `OLCRTC_BITRIX24_PAIR_KEY` in the header `X-Olcrtc-Pair-Key`; the answer is `{"call_token":"...","user_token":"...","reuse_secs":N}`, and a pair may be used again without asking for `reuse_secs` seconds (0 to 86400). 429 and 5xx count as no answer: the pair held from before is tried; any other refusal drops it |
+| `auth.pair_file` | server only, `bitrix24` only: a file with the same JSON, read at every join; on Linux and macOS it must be closed to group and others (mode 0600). Exactly one of `auth.pair_url` and `auth.pair_file` is set on a `bitrix24` server, and neither on a client |
 | `room.id` | room ID/URL for the chosen provider |
 | `room.channel` | optional channel ID for peer-routing scenarios |
 | `crypto.key` / `crypto.key_file` | shared key: 64 hex chars, directly or from a file |
@@ -294,7 +296,12 @@ a bare slug or `dion://abc-def-ghi` also work): both ends join as guests, with
 no DION account or secret; for `ktalk` turn guest access on for a Kontur Talk
 room and paste its link (`https://acme.ktalk.ru/abcdefghijkl`, the space and
 the room written in lower case) with `transport: datachannel`: both ends join
-as guests, with no Kontur account or secret; for `vkteams` paste a VK Teams
+as guests, with no Kontur account or secret; for `bitrix24` make a video
+conference on a Bitrix24 portal and paste its link
+(`https://acme.bitrix24.ru/video/abcd1234`, or `acme.bitrix24.ru/abcd1234`) with
+`transport: datachannel`: the client joins as a guest with no account, the server
+as the call's host with a pair of tokens it is handed (`auth.pair_url` or
+`auth.pair_file`), and olcrtc itself never signs in to the portal; for `vkteams` paste a VK Teams
 call join link (`https://calls.myteam.mail.ru/join/<hash>`, a bare hash or
 the web client's `call_id` form also work): both ends join as guests, with
 no account or secret, and the engine waits for the room's SERVER topology
