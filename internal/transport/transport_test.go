@@ -5,6 +5,8 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+
+	"github.com/openlibrecommunity/olcrtc/internal/auth"
 )
 
 type stubTransport struct{}
@@ -69,5 +71,13 @@ func TestNewReturnsErrTransportNotFound(t *testing.T) {
 	_, err := New(context.Background(), "missing", Config{})
 	if !errors.Is(err, ErrTransportNotFound) {
 		t.Fatalf("New() error = %v, want %v", err, ErrTransportNotFound)
+	}
+}
+
+// ai-generated: the pair source reaches the engine builder.
+func TestEngineConfigCarriesTheHostPair(t *testing.T) {
+	want := auth.HostPair{URL: "https://coord.example.test/api/v1/agent/olcrtc/bitrix24/pair"}
+	if got := (Config{HostPair: want}).EngineConfig().HostPair; got != want {
+		t.Fatalf("HostPair = %+v, want %+v", got, want)
 	}
 }

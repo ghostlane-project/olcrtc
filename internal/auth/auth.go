@@ -60,7 +60,14 @@ type Config struct {
 	// (roomhint: "udp", "tcp" or "both"); empty is the engine's own default.
 	// The client side asks for TCP, a server for nothing. ai-generated.
 	DefaultICE string
+	// HostPair is where a provider that hosts its own calls takes the host's
+	// tokens from; empty joins as a guest. ai-generated: the field.
+	HostPair HostPair
 }
+
+// HostPair names the source of a host's tokens: an https URL to ask, or a file
+// to read. ai-generated.
+type HostPair struct{ URL, File string }
 
 // Provider produces engine credentials.
 type Provider interface {
