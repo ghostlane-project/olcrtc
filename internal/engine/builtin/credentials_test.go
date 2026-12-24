@@ -28,3 +28,15 @@ func TestResolveCredentialsHandsTheProviderTheDefaultICE(t *testing.T) {
 		t.Fatalf("auth.Config = %+v, want RoomURL room and DefaultICE tcp", p.got)
 	}
 }
+
+// ai-generated: the pair source reaches the auth provider.
+func TestResolveCredentialsHandsTheHostPairToTheProvider(t *testing.T) {
+	p := &seenProvider{}
+	want := auth.HostPair{URL: "https://coord.example.test/api/v1/agent/olcrtc/bitrix24/pair"}
+	if _, _, _, err := resolveCredentials(context.Background(), p, Config{HostPair: want}); err != nil {
+		t.Fatalf("resolveCredentials: %v", err)
+	}
+	if p.got.HostPair != want {
+		t.Fatalf("HostPair = %+v, want %+v", p.got.HostPair, want)
+	}
+}

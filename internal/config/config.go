@@ -20,6 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/openlibrecommunity/olcrtc/internal/app/session"
+	"github.com/openlibrecommunity/olcrtc/internal/auth"
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
 )
 
@@ -132,6 +133,8 @@ type Failover struct {
 type Auth struct {
 	Provider string `yaml:"provider"` // jitsi, telemost, wbstream, none
 	Token    string `yaml:"token"`    // optional pre-issued account token (wbstream)
+	PairURL  string `yaml:"pair_url"` // bitrix24 host: https URL that hands out its tokens
+	PairFile string `yaml:"pair_file"`
 }
 
 // Room identifies the conference room.
@@ -527,6 +530,11 @@ func ApplySettings(dst session.Config, s Settings) session.Config {
 
 	dst.Provider = overlay(dst.Provider, s.Auth.Provider)
 	dst.ProviderToken = overlay(dst.ProviderToken, s.Auth.Token)
+	// ai-generated: the pair source is one thing, so settings that name one
+	// replace the other rather than add to it.
+	if s.Auth.PairURL != "" || s.Auth.PairFile != "" {
+		dst.HostPair = auth.HostPair{URL: s.Auth.PairURL, File: s.Auth.PairFile}
+	}
 
 	dst.Engine = overlay(dst.Engine, s.Engine.Name)
 	dst.URL = overlay(dst.URL, s.Engine.URL)

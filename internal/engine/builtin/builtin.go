@@ -73,6 +73,7 @@ type Config struct {
 	// provider so it can act as that account instead of running its guest
 	// flow (e.g. a WB Stream account token). Empty uses the guest flow.
 	ProviderToken string
+	HostPair      auth.HostPair // ai-generated: the field, handed to the auth provider
 	// DefaultICE is the ICE mode for a room link without a hint of its own,
 	// handed to the auth provider (auth.Config.DefaultICE). ai-generated.
 	DefaultICE string
@@ -225,6 +226,7 @@ func resolveCredentials(
 		ProxyAddr:  cfg.ProxyAddr,
 		ProxyPort:  cfg.ProxyPort,
 		DefaultICE: cfg.DefaultICE,
+		HostPair:   cfg.HostPair,
 	}
 
 	issue := func(ctx context.Context) (engine.Credentials, error) {

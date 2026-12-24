@@ -4,6 +4,7 @@ package session
 import (
 	"errors"
 
+	"github.com/openlibrecommunity/olcrtc/internal/auth"
 	enginebuiltin "github.com/openlibrecommunity/olcrtc/internal/engine/builtin"
 	"github.com/openlibrecommunity/olcrtc/internal/protect"
 	"github.com/openlibrecommunity/olcrtc/internal/server"
@@ -24,6 +25,7 @@ const (
 	providerNone     = "none"
 	providerDion     = "dion"
 	providerKtalk    = "ktalk"
+	providerBitrix24 = "bitrix24"
 	transportData    = "datachannel"
 	transportVideo   = "videochannel"
 	transportVP8     = "vp8channel"
@@ -56,6 +58,15 @@ var (
 		"provider dion carries only the vp8channel transport (set transport to vp8channel)")
 	ErrKtalkTransport = errors.New(
 		"provider ktalk carries only the datachannel transport (set transport to datachannel)")
+	// ai-generated: the five bitrix24 errors.
+	ErrBitrix24Transport = errors.New(
+		"provider bitrix24 carries only the datachannel transport (set transport to datachannel)")
+	ErrBitrix24HostPair = errors.New(
+		"provider bitrix24 serves as the call's host: set exactly one of auth.pair_url and auth.pair_file")
+	ErrBitrix24PairKey   = errors.New("auth.pair_url needs the pair key in OLCRTC_BITRIX24_PAIR_KEY")
+	ErrBitrix24GuestPair = errors.New(
+		"a bitrix24 client joins as a guest (remove auth.pair_url and auth.pair_file)")
+	ErrHostPairProvider     = errors.New("auth.pair_url and auth.pair_file are for provider bitrix24")
 	ErrUnsupportedTransport = errors.New("unsupported transport")
 	ErrTransportRequired    = errors.New(
 		"transport required (set transport to datachannel, videochannel, seichannel or vp8channel)")
@@ -139,6 +150,7 @@ type Config struct {
 	Transport     string
 	Provider      string
 	ProviderToken string
+	HostPair      auth.HostPair // ai-generated: auth.pair_url, auth.pair_file
 	Engine        string
 	URL           string
 	Token         string

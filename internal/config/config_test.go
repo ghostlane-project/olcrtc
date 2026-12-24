@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/openlibrecommunity/olcrtc/internal/auth"
+
 	"github.com/openlibrecommunity/olcrtc/internal/app/session"
 )
 
@@ -807,5 +809,37 @@ func TestApplySettingsICELocalIPInherits(t *testing.T) {
 	other := ApplyProfile(base, Profile{Settings: Settings{Net: Net{ICELocalIP: "192.0.2.11"}}})
 	if other.ICELocalIP != "192.0.2.11" {
 		t.Fatalf("a profile's own key did not override: %v", other.ICELocalIP)
+	}
+}
+
+// ai-generated: auth.pair_url and auth.pair_file reach the session, and a
+// profile that names one replaces the base's source.
+func TestApplySettingsCarriesThePairSource(t *testing.T) {
+	const url = "https://coord.example.test/api/v1/agent/olcrtc/bitrix24/pair"
+	load := func(body string) session.Config {
+		path := filepath.Join(t.TempDir(), "olcrtc.yaml")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+		file, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+		return Apply(file)
+	}
+	byURL := load("auth:\n  provider: bitrix24\n  pair_url: " + url + "\n")
+	if want := (auth.HostPair{URL: url}); byURL.HostPair != want {
+		t.Fatalf("HostPair = %+v, want %+v", byURL.HostPair, want)
+	}
+	byFile := load("auth:\n  provider: bitrix24\n  pair_file: /run/x/pair.json\n")
+	if want := (auth.HostPair{File: "/run/x/pair.json"}); byFile.HostPair != want {
+		t.Fatalf("HostPair = %+v, want %+v", byFile.HostPair, want)
+	}
+	over := ApplySettings(byURL, Settings{Auth: Auth{PairFile: "/run/x/pair.json"}})
+	if over.HostPair != byFile.HostPair {
+		t.Fatalf("profile HostPair = %+v", over.HostPair)
+	}
+	if kept := ApplySettings(byURL, Settings{}); kept.HostPair != byURL.HostPair {
+		t.Fatalf("inherited HostPair = %+v", kept.HostPair)
 	}
 }

@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openlibrecommunity/olcrtc/internal/auth"
+	"github.com/openlibrecommunity/olcrtc/internal/auth/bitrix24"
 	"github.com/openlibrecommunity/olcrtc/internal/control"
 	enginebuiltin "github.com/openlibrecommunity/olcrtc/internal/engine/builtin"
 	"github.com/openlibrecommunity/olcrtc/internal/runtime"
@@ -771,5 +773,56 @@ func TestValidateKtalkNeedsDataChannel(t *testing.T) {
 	cfg.Transport = "datachannel"
 	if err := Validate(cfg); err != nil {
 		t.Fatalf("datachannel: %v", err)
+	}
+}
+
+// ai-generated: what a bitrix24 session may say, on each side.
+func TestValidateBitrix24(t *testing.T) {
+	RegisterDefaults()
+	// The provider itself is registered with its engine; a stand-in does here.
+	if !slices.Contains(enginebuiltin.Available(), "bitrix24") {
+		enginebuiltin.Register("bitrix24", nil)
+	}
+	old := lookupEnv
+	t.Cleanup(func() { lookupEnv = old })
+
+	url := auth.HostPair{URL: "https://coord.example.test/api/v1/agent/olcrtc/bitrix24/pair"}
+	file := auth.HostPair{File: "/run/x/pair.json"}
+	both := auth.HostPair{URL: url.URL, File: file.File}
+	rows := []struct {
+		name, mode, provider, transport string
+		pair                            auth.HostPair
+		key                             string
+		want                            error
+	}{
+		{"host by url", ModeSrv, "bitrix24", "datachannel", url, "k", nil},
+		{"host by file", ModeSrv, "bitrix24", "datachannel", file, "", nil},
+		{"host with neither", ModeSrv, "bitrix24", "datachannel", auth.HostPair{}, "k", ErrBitrix24HostPair},
+		{"host with both", ModeSrv, "bitrix24", "datachannel", both, "k", ErrBitrix24HostPair},
+		{"url without a key", ModeSrv, "bitrix24", "datachannel", url, "", ErrBitrix24PairKey},
+		{"guest with url", ModeCnc, "bitrix24", "datachannel", url, "k", ErrBitrix24GuestPair},
+		{"guest with file", ModeCnc, "bitrix24", "datachannel", file, "", ErrBitrix24GuestPair},
+		{"guest", ModeCnc, "bitrix24", "datachannel", auth.HostPair{}, "", nil},
+		{"vp8", ModeSrv, "bitrix24", "vp8channel", file, "", ErrBitrix24Transport},
+		{"sei", ModeSrv, "bitrix24", "seichannel", file, "", ErrBitrix24Transport},
+		{"video", ModeSrv, "bitrix24", "videochannel", file, "", ErrBitrix24Transport},
+		{"another provider", ModeSrv, "ktalk", "datachannel", file, "", ErrHostPairProvider},
+	}
+	for _, row := range rows {
+		if !slices.Contains(transport.Available(), row.transport) {
+			continue // not registered in this build (the lean flavour)
+		}
+		lookupEnv = func(name string) (string, bool) {
+			return row.key, name == bitrix24.PairKeyEnv && row.key != ""
+		}
+		cfg := Config{
+			Mode: row.mode, Provider: row.provider, Transport: row.transport, HostPair: row.pair,
+			RoomID:    "acme.bitrix24.ru/abcd1234",
+			KeyHex:    "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+			DNSServer: "8.8.8.8:53", SOCKSHost: "127.0.0.1", SOCKSPort: 8808,
+		}
+		if err := Validate(cfg); !errors.Is(err, row.want) {
+			t.Errorf("%s: Validate() = %v, want %v", row.name, err, row.want)
+		}
 	}
 }

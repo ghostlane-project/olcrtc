@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/openlibrecommunity/olcrtc/internal/auth"
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
 	enginebuiltin "github.com/openlibrecommunity/olcrtc/internal/engine/builtin"
 	"github.com/openlibrecommunity/olcrtc/internal/protect"
@@ -244,6 +245,7 @@ type Config struct {
 	// provider (e.g. a WB Stream account token). Empty uses the provider's
 	// default guest flow.
 	ProviderToken string
+	HostPair      auth.HostPair // ai-generated: the field, handed to the auth provider
 	ChannelID     string
 	DeviceID      string
 	Name          string
@@ -310,6 +312,7 @@ func (c Config) EngineConfig() enginebuiltin.Config {
 		URL:                 c.URL,
 		Token:               c.Token,
 		ProviderToken:       c.ProviderToken,
+		HostPair:            c.HostPair,
 		DefaultICE:          c.DefaultICE,
 	}
 }

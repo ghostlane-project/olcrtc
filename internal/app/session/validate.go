@@ -4,11 +4,14 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net"
+	"os"
 	"slices"
 	"time"
 
 	"golang.org/x/crypto/chacha20poly1305"
 
+	"github.com/openlibrecommunity/olcrtc/internal/auth"
+	"github.com/openlibrecommunity/olcrtc/internal/auth/bitrix24"
 	"github.com/openlibrecommunity/olcrtc/internal/control"
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
 	enginebuiltin "github.com/openlibrecommunity/olcrtc/internal/engine/builtin"
@@ -38,6 +41,7 @@ func Validate(cfg Config) error {
 	checks := []func(Config) error{
 		validateMode,
 		validateProvider,
+		validateHostPair,
 		validateTransportRegistration,
 		validateCommon,
 		validateTransportConfig,
@@ -81,6 +85,40 @@ func validateProvider(cfg Config) error {
 	return nil
 }
 
+// lookupEnv reads the environment; a test seam.
+//
+//nolint:gochecknoglobals // swapped by tests only
+var lookupEnv = os.LookupEnv
+
+// validateHostPair: a bitrix24 server hosts its call and needs one source of
+// the host's tokens; nobody else takes one.
+//
+// ai-generated: this function.
+func validateHostPair(cfg Config) error {
+	given := cfg.HostPair != (auth.HostPair{})
+	switch {
+	case cfg.Provider != providerBitrix24:
+		if given {
+			return ErrHostPairProvider
+		}
+	case cfg.Mode == ModeCnc:
+		if given {
+			return ErrBitrix24GuestPair
+		}
+	case cfg.Mode == ModeSrv:
+		if (cfg.HostPair.URL == "") == (cfg.HostPair.File == "") {
+			return ErrBitrix24HostPair
+		}
+		if cfg.HostPair.URL == "" {
+			return nil
+		}
+		if key, _ := lookupEnv(bitrix24.PairKeyEnv); key == "" {
+			return ErrBitrix24PairKey
+		}
+	}
+	return nil
+}
+
 func validateTransportRegistration(cfg Config) error {
 	if cfg.Transport == "" {
 		return ErrTransportRequired
@@ -97,6 +135,10 @@ func validateTransportRegistration(cfg Config) error {
 	// Kontur Talk.
 	if cfg.Provider == providerKtalk && cfg.Transport != transportData {
 		return fmt.Errorf("%w: got %s", ErrKtalkTransport, cfg.Transport)
+	}
+	// ai-generated: the bitrix24 rule; no other lane was measured there.
+	if cfg.Provider == providerBitrix24 && cfg.Transport != transportData {
+		return fmt.Errorf("%w: got %s", ErrBitrix24Transport, cfg.Transport)
 	}
 	return nil
 }

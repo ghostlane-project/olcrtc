@@ -3,6 +3,7 @@ package tunnelcore
 import (
 	"net/netip"
 
+	"github.com/openlibrecommunity/olcrtc/internal/auth"
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
 	"github.com/openlibrecommunity/olcrtc/internal/names"
 	"github.com/openlibrecommunity/olcrtc/internal/protect"
@@ -17,6 +18,7 @@ type LinkConfig struct {
 	URL           string
 	Token         string
 	ProviderToken string
+	HostPair      auth.HostPair // ai-generated: the field, handed to the auth provider
 	ChannelID     string
 	DNSServer     string
 	DTLSProfile   engine.DTLSProfile
@@ -50,6 +52,7 @@ func BuildTransportConfig(base LinkConfig, role LinkRoleConfig) transport.Config
 		URL:                 base.URL,
 		Token:               base.Token,
 		ProviderToken:       base.ProviderToken,
+		HostPair:            base.HostPair,
 		ChannelID:           base.ChannelID,
 		DeviceID:            role.DeviceID,
 		Name:                names.Generate(),

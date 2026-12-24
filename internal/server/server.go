@@ -185,6 +185,7 @@ type Config struct {
 	URL                       string
 	Token                     string
 	ProviderToken             string
+	HostPair                  auth.HostPair // ai-generated: the field, handed to the auth provider
 	Liveness                  control.Config
 	Traffic                   transport.TrafficConfig
 	AuthHook                  handshake.AuthFunc
