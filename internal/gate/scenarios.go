@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/openlibrecommunity/olcrtc/internal/engine"
 	"github.com/openlibrecommunity/olcrtc/internal/engine/jitsi"
 	"github.com/openlibrecommunity/olcrtc/internal/testhooks"
 )
@@ -400,7 +401,7 @@ func runS8(ctx context.Context, env *Env) (Metrics, error) {
 // a child that ran without it connects over any pair, and the cell exists to
 // cross the TCP relay leg.
 func relayPairFlag(logPath string) float64 {
-	pair, _ := countLines(logPath, 0, jitsi.RelayPairLog) // an unread log holds no line: 0
+	pair, _ := countLines(logPath, 0, engine.RelayPairLog) // an unread log holds no line: 0
 	hook, _ := countLines(logPath, 0, testhooks.ICERelayLine)
 	if pair > 0 && hook > 0 {
 		return 1

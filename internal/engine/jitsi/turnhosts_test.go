@@ -13,6 +13,8 @@ import (
 
 	"github.com/pion/webrtc/v4"
 	"github.com/zarazaex69/j"
+
+	"github.com/openlibrecommunity/olcrtc/internal/engine"
 )
 
 // ai-generated: whole file (Kontur Talk engine, Task 7).
@@ -133,7 +135,7 @@ func TestTurnsOn443Only(t *testing.T) {
 		{URLs: []string{"stun:s1:3478"}},
 		{URLs: []string{"turn:h1:443", "turns:h1:5349", "turns:h1:443?transport=tcp"}, Username: "u", Credential: "c"},
 	}
-	got := urlsOf(turnsOn443Only(in))
+	got := urlsOf(engine.TURNSOn443Only(in))
 	if !slices.Equal(got, []string{"turns:h1:443?transport=tcp"}) {
 		t.Fatalf("got %v", got)
 	}

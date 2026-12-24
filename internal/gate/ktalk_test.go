@@ -15,6 +15,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/openlibrecommunity/olcrtc/internal/engine"
 	"github.com/openlibrecommunity/olcrtc/internal/engine/jitsi"
 	"github.com/openlibrecommunity/olcrtc/internal/testhooks"
 )
@@ -187,7 +188,7 @@ func writeLog(t *testing.T, lines ...string) string {
 // The cell exists to cross the TCP relay leg: a child that ran without the
 // hook, and so connected over any pair, must not pass it.
 func TestRelayPairNeedsTheHookLineAsWellAsThePair(t *testing.T) {
-	pair := "2026/12/03 10:00:00 jitsi: " + jitsi.RelayPairLog
+	pair := "2026/12/03 10:00:00 jitsi: " + engine.RelayPairLog
 	hook := "2026/12/03 10:00:00 " + testhooks.ICERelayLine
 	for _, tc := range []struct {
 		name string
@@ -355,7 +356,7 @@ func relayEnv(t *testing.T, clientLog, serverLog string) *Env {
 }
 
 func relayLogText() string {
-	return "x jitsi: " + jitsi.RelayPairLog + "\n" + testhooks.ICERelayLine
+	return "x jitsi: " + engine.RelayPairLog + "\n" + testhooks.ICERelayLine
 }
 
 // A log that cannot be read is not "no gaps": the metric is left out, the
