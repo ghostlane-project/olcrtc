@@ -82,6 +82,7 @@ olcrtc client.yaml
 | `mtslink` | `mtslink` | ссылка на вход в постоянную встречу MTS Link, `https://my.mts-link.ru/j/<owner>/<event>`; вход гостем, без регистрации; только видеотреки, причём SFU пересылает VP9 и H264, но не VP8, поэтому `vp8channel` едет по нему одетым в VP9 |
 | `dion` | `dion` | ссылка на встречу DION `https://dion.vc/event/abc-def-ghi` (также голый slug или `dion://abc-def-ghi`) с включённым гостевым доступом; вход гостем, без регистрации; только видеотреки, поэтому только `vp8channel` |
 | `ktalk` | `jitsi` | ссылка на комнату Kontur Talk `https://acme.ktalk.ru/abcdefghijkl` (пространство и комната строчными буквами); вход гостем, без регистрации; её несёт движок Jitsi, только по `datachannel` |
+| `bitrix24` | `bitrix24` | ссылка на конференцию Bitrix24 `https://acme.bitrix24.ru/video/abcd1234` или `acme.bitrix24.ru/abcd1234`; клиент входит гостем, без регистрации; сервер - ведущий звонка и входит с выданной ему парой токенов (`auth.pair_url` или `auth.pair_file`); только по `datachannel` |
 | `none` | задаётся в `engine.name` | прямой engine-режим с `engine.url` и `engine.token`, с отдельной регистрацией |
 
 Во всех Go-конфигах, логах, флагах и тестах используется одно имя: `Provider` в Go и `auth.provider` в YAML.

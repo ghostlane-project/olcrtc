@@ -56,8 +56,10 @@ olcrtc /etc/olcrtc/client.yaml
 | YAML path | Значение |
 |---|---|
 | `mode` | `srv`, `cnc` или `gen` |
-| `auth.provider` | `jitsi`, `telemost`, `wbstream`, `salutejazz`, `vkcalls`, `mtslink`, `dion`, `ktalk`, `max`, `vkteams`, `none` |
+| `auth.provider` | `jitsi`, `telemost`, `wbstream`, `salutejazz`, `vkcalls`, `mtslink`, `dion`, `ktalk`, `bitrix24`, `max`, `vkteams`, `none` |
 | `auth.token` | необязательный заранее выданный токен аккаунта провайдера |
+| `auth.pair_url` | только сервер, только `bitrix24`: https-адрес, у которого сервер при входе просит пару ведущего; `POST` с телом `{"room":"acme.bitrix24.ru/abcd1234"}` и ключом из переменной окружения `OLCRTC_BITRIX24_PAIR_KEY` в заголовке `X-Olcrtc-Pair-Key`; ответ - `{"call_token":"...","user_token":"...","reuse_secs":N}`, и `reuse_secs` секунд (от 0 до 86400) пару можно использовать снова без запроса. 429 и 5xx считаются отсутствием ответа: пробуется пара, полученная раньше; любой другой отказ её сбрасывает |
+| `auth.pair_file` | только сервер, только `bitrix24`: файл с тем же JSON, читается при каждом входе; в Linux и macOS он должен быть закрыт для группы и остальных (права 0600). На сервере `bitrix24` задаётся ровно одно из `auth.pair_url` и `auth.pair_file`, на клиенте - ни одного |
 | `room.id` | ID/URL комнаты для выбранного провайдера |
 | `room.channel` | необязательный ID канала для peer-routing сценариев |
 | `crypto.key` / `crypto.key_file` | общий ключ: 64 hex-символа, напрямую или из файла |
@@ -294,7 +296,11 @@ failover:
 DION; для `ktalk` включи гостевой доступ у комнаты Kontur Talk и вставь её
 ссылку (`https://acme.ktalk.ru/abcdefghijkl`, пространство и комната строчными
 буквами) с `transport: datachannel`: оба конца входят гостями, без аккаунта и
-секрета Kontur; для `vkteams` вставь ссылку входа в звонок VK Teams
+секрета Kontur; для `bitrix24` создай видеоконференцию на портале Bitrix24 и
+вставь её ссылку (`https://acme.bitrix24.ru/video/abcd1234` или
+`acme.bitrix24.ru/abcd1234`) с `transport: datachannel`: клиент входит гостем без
+аккаунта, сервер - ведущим звонка с выданной ему парой токенов (`auth.pair_url`
+или `auth.pair_file`), сам olcrtc в портал не входит; для `vkteams` вставь ссылку входа в звонок VK Teams
 (`https://calls.myteam.mail.ru/join/<hash>`, подойдёт голый хеш или форма
 веб-клиента с `call_id`): оба конца входят гостями, без аккаунта и секрета,
 а движок ждёт топологию SERVER так же, как движок vkcalls.

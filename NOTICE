@@ -61,7 +61,9 @@ Other permissive terms:
 Adapted code:
   github.com/kulikov0/whitelist-bypass (MIT) - the DION signalling frames, the
   offer layout and the call sequence in internal/engine/dion/, and the endpoints
-  and request headers in internal/auth/dion/, are adapted from its relay/dion.
+  and request headers in internal/auth/dion/, are adapted from its relay/dion;
+  the Bitrix24 guest and host calls in internal/auth/bitrix24/ and the JSON
+  signalling frames in internal/engine/bitrix24/ from its Bitrix24 relay.
   Its licence:
 
     MIT License
