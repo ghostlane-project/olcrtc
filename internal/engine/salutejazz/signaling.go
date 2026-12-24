@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
+	"github.com/openlibrecommunity/olcrtc/internal/engine/lkdata"
 	"github.com/openlibrecommunity/olcrtc/internal/logger"
 	"github.com/openlibrecommunity/olcrtc/internal/protect"
 )
@@ -127,14 +128,8 @@ func (p participantLeft) identity() string {
 	return p.Participant.ParticipantID
 }
 
-// participant is the part of a roster entry this engine reads. identity is
-// what a data packet is addressed to and what the sender is stamped with;
-// state says whether the participant is still in the room.
-type participant struct {
-	SID      string `json:"sid"`
-	Identity string `json:"identity"`
-	State    string `json:"state"`
-}
+// participant is one roster entry.
+type participant = lkdata.Participant
 
 type rtcConfiguration struct {
 	ICEServers []iceServer `json:"iceServers"` //nolint:tagliatelle // connector wire is camelCase
@@ -378,8 +373,7 @@ func (s *Session) handleParticipantLeft(gen *generation, frame envIn) {
 		logger.Debugf("salutejazz: participant-left named nobody")
 		return
 	}
-	gen.dropPeer(identity)
-	gen.forgetRelayPeer(identity)
+	gen.plane.Depart(identity)
 	logger.Debugf("salutejazz: participant-left, %d others still in the room", len(gen.remoteIdentities()))
 }
 
@@ -392,7 +386,7 @@ func (s *Session) handleJoinResponse(gen *generation, payload json.RawMessage) {
 		return
 	}
 	if resp.Participant.ParticipantID != "" {
-		storeString(&gen.identity, resp.Participant.ParticipantID)
+		gen.plane.SetLocal(resp.Participant.ParticipantID)
 	}
 	if resp.ParticipantGroup.GroupID != "" {
 		storeString(&gen.group, resp.ParticipantGroup.GroupID)

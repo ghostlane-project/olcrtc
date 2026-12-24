@@ -95,7 +95,7 @@ func TestPeerSeenInAnEmptyRoom(t *testing.T) {
 func TestAStrayInARotatedRoomIsNotTheServer(t *testing.T) {
 	client := newIdleSession(t)
 	gen := newGeneration(nil)
-	storeString(&gen.identity, "self")
+	gen.plane.SetLocal("self")
 	if !client.publishGeneration(gen) {
 		t.Fatal("the session refused the attempt")
 	}
@@ -118,7 +118,7 @@ func TestAStrayInARotatedRoomIsNotTheServer(t *testing.T) {
 	// A rejoin starts a roster of its own. The server is not in it, the
 	// stray is: still an empty room.
 	rejoined := newGeneration(nil)
-	storeString(&rejoined.identity, "self-2")
+	rejoined.plane.SetLocal("self-2")
 	if !client.publishGeneration(rejoined) {
 		t.Fatal("the session refused the rejoin")
 	}
@@ -130,7 +130,7 @@ func TestAStrayInARotatedRoomIsNotTheServer(t *testing.T) {
 	// And a rejoin whose roster names the server finds it, although the
 	// binding went with the attempt that made it.
 	back := newGeneration(nil)
-	storeString(&back.identity, "self-3")
+	back.plane.SetLocal("self-3")
 	if !client.publishGeneration(back) {
 		t.Fatal("the session refused the second rejoin")
 	}

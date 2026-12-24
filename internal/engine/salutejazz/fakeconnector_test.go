@@ -18,6 +18,8 @@ import (
 	"github.com/livekit/protocol/livekit"
 	"github.com/pion/webrtc/v4"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/openlibrecommunity/olcrtc/internal/engine/lkdata"
 )
 
 // The in-process connector fake. It speaks the frames the capture of the
@@ -863,7 +865,7 @@ func (f *fakeSFU) broadcastParticipants(room string, gone, skip *fakePeer) {
 		roster = append(roster, rosterEntry(peer, "ACTIVE"))
 	}
 	if gone != nil {
-		roster = append(roster, rosterEntry(gone, participantDisconnected))
+		roster = append(roster, rosterEntry(gone, lkdata.StateDisconnected))
 	}
 	payload := map[string]any{"update": map[string]any{"participants": roster}}
 	for _, peer := range peers {
@@ -963,12 +965,12 @@ func (p *fakePeer) offerSubscriber() error {
 	}
 	pc.OnICECandidate(func(cand *webrtc.ICECandidate) { p.trickle(targetSubscriber, cand) })
 	ordered := true
-	rel, err := pc.CreateDataChannel(labelReliable, &webrtc.DataChannelInit{Ordered: &ordered})
+	rel, err := pc.CreateDataChannel(lkdata.LabelReliable, &webrtc.DataChannelInit{Ordered: &ordered})
 	if err != nil {
 		return err
 	}
 	var noRetransmits uint16
-	lossy, err := pc.CreateDataChannel(labelLossy,
+	lossy, err := pc.CreateDataChannel(lkdata.LabelLossy,
 		&webrtc.DataChannelInit{Ordered: &ordered, MaxRetransmits: &noRetransmits})
 	if err != nil {
 		return err

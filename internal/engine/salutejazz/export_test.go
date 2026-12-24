@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
+	"github.com/openlibrecommunity/olcrtc/internal/engine/lkdata"
 )
 
 // ai-generated: the whole file (olcrtc#49).
@@ -24,17 +25,17 @@ const RelayWindowBound = windowBound
 // lane may hold for every destination at once (bufferHighWaterMark) and one
 // full record of the byte stream (slowLegRecord).
 const (
-	RelayWindow       = relayWindow
-	RelayMarkEvery    = relayMarkEvery
-	LaneHighWaterMark = bufferHighWaterMark
+	RelayWindow       = lkdata.RelayWindow
+	RelayMarkEvery    = lkdata.RelayMarkEvery
+	LaneHighWaterMark = lkdata.BufferHighWaterMark
 	SlowLegRecord     = slowLegRecord
 )
 
 // RelayHorizon and RelayMinWindow size a window for its leg
 // (window_budget_test.go, tunnel_test.go).
 const (
-	RelayHorizon   = relayHorizon
-	RelayMinWindow = relayMinWindow
+	RelayHorizon   = lkdata.RelayHorizon
+	RelayMinWindow = lkdata.RelayMinWindow
 )
 
 // FakeRoom is the fake SFU (fakeconnector_test.go) and the one room on it the

@@ -7,6 +7,8 @@ import (
 
 	"github.com/livekit/protocol/livekit"
 
+	"github.com/openlibrecommunity/olcrtc/internal/engine"
+	"github.com/openlibrecommunity/olcrtc/internal/engine/lkdata"
 	"github.com/openlibrecommunity/olcrtc/internal/relaywin"
 )
 
@@ -16,7 +18,7 @@ import (
 // windowBound is the most a leg may hold while the window works: a window,
 // the record a sender may start with a byte of room left, and the marks and
 // the SFU's stamps on top of what they count.
-const windowBound = relayWindow + slowLegRecord + 8<<10
+const windowBound = lkdata.RelayWindow + slowLegRecord + 8<<10
 
 // pairWindow runs the part of the tunnel handshake the window rides on: the
 // client confirms the server's identity, a request goes up and the reply
@@ -111,11 +113,11 @@ func TestSmallFrameLatencyUnderLoad(t *testing.T) {
 	writer := startBulk(func(p []byte) error { return server.SendTo(to, p) }, "bulk", 16<<20, slowLegRecord)
 	t.Cleanup(writer.halt)
 	waitFor(t, 10*time.Second, "the download to fill the leg", func() bool {
-		return fake.queuedTo(to) >= relayWindow/2
+		return fake.queuedTo(to) >= lkdata.RelayWindow/2
 	})
 	time.Sleep(time.Second)
 
-	budget := time.Duration(relayWindow+slowLegRecord)*time.Second/rate + time.Second
+	budget := time.Duration(lkdata.RelayWindow+slowLegRecord)*time.Second/rate + time.Second
 	pingWithin(t, server, clientGot, fake, to, budget, "the download")
 }
 
@@ -158,13 +160,13 @@ func pingWithin(t *testing.T, server *Session, got *tally, fake *fakeSFU, to str
 // two stalled legs each sends four windows' worth as it always has.
 func TestOlderPeerIsSentToAsToday(t *testing.T) {
 	url, fake := newFakeConnector(t)
-	fake.swallow(windowTopic)
+	fake.swallow(lkdata.WindowTopic)
 	server, _, client, _ := windowPair(t, url)
 	serverID, clientID := server.localIdentity(), client.localIdentity()
 	fake.slowLeg(serverID, 0)
 	fake.slowLeg(clientID, 0)
 
-	const load = 4 * relayWindow
+	const load = 4 * lkdata.RelayWindow
 	up := startBulk(func(p []byte) error { return client.SendTo(serverID, p) }, "up", load, slowLegRecord)
 	down := startBulk(func(p []byte) error { return server.SendTo(clientID, p) }, "down", load, slowLegRecord)
 	if err := up.finish(t, 10*time.Second, "the upload to a server that never echoes"); err != nil {
@@ -180,10 +182,10 @@ func TestOlderPeerIsSentToAsToday(t *testing.T) {
 			return fake.peakQueuedTo(id) >= load
 		})
 	}
-	if marks := fake.framesFrom(clientID, windowTopic); marks == 0 {
+	if marks := fake.framesFrom(clientID, lkdata.WindowTopic); marks == 0 {
 		t.Fatal("the client never marked its confirmed server")
 	}
-	if marks := fake.framesFrom(serverID, windowTopic); marks != 0 {
+	if marks := fake.framesFrom(serverID, lkdata.WindowTopic); marks != 0 {
 		t.Fatalf("the server put %d window frames on the wire to a client that never spoke the window", marks)
 	}
 }
@@ -201,11 +203,11 @@ func TestServerArmsOnFirstWindowFrame(t *testing.T) {
 	serverID, clientID := server.localIdentity(), client.localIdentity()
 	fake.slowLeg(clientID, 0)
 
-	before := startBulk(func(p []byte) error { return server.SendTo(clientID, p) }, "before", 2*relayWindow, slowLegRecord)
+	before := startBulk(func(p []byte) error { return server.SendTo(clientID, p) }, "before", 2*lkdata.RelayWindow, slowLegRecord)
 	if err := before.finish(t, 5*time.Second, "the server before the client spoke the window"); err != nil {
 		t.Fatalf("the send before = %v", err)
 	}
-	if marks := fake.framesFrom(serverID, windowTopic); marks != 0 {
+	if marks := fake.framesFrom(serverID, lkdata.WindowTopic); marks != 0 {
 		t.Fatalf("the server marked a client that had not spoken the window %d times", marks)
 	}
 
@@ -214,7 +216,7 @@ func TestServerArmsOnFirstWindowFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, 5*time.Second, "the server to hear the client's first window frame", func() bool {
-		return server.current().marks(clientID)
+		return server.current().plane.Marks(clientID)
 	})
 
 	// Two windows are in flight and the window is on now: the first send
@@ -224,7 +226,7 @@ func TestServerArmsOnFirstWindowFrame(t *testing.T) {
 	if held := after.waitHeld(t, "the server to hold once the client spoke"); held != 0 {
 		t.Fatalf("the server sent %d frames past two windows in flight to a client that speaks the window", held)
 	}
-	if marks := fake.framesFrom(serverID, windowTopic); marks == 0 {
+	if marks := fake.framesFrom(serverID, lkdata.WindowTopic); marks == 0 {
 		t.Fatal("the server holds without having marked the client")
 	}
 	// The leg moves, the mark reaches the client behind what it counts, the
@@ -244,44 +246,46 @@ func TestServerArmsOnFirstWindowFrame(t *testing.T) {
 func TestEchoFromAThirdIdentityMovesNothing(t *testing.T) {
 	sess, in := newCallbackSession(t)
 	gen := newGeneration(nil)
-	storeString(&gen.identity, "self")
+	gen.plane.SetLocal("self")
 	now := time.Now()
 	held := func() bool {
-		ok, _, _ := gen.win.Room("server", now)
+		ok, _, _ := gen.plane.Windows().Room("server", now)
 		return !ok
 	}
-	echo := func(counter uint64) []byte { return windowFrame{kind: windowEcho, counter: counter}.encode() }
+	echo := func(counter uint64) []byte {
+		return lkdata.WindowFrame{Kind: lkdata.WindowEcho, Counter: counter}.Encode()
+	}
 
-	gen.win.Sent("server", relayWindow, now)
+	gen.plane.Windows().Sent("server", lkdata.RelayWindow, now)
 	// The server's first window frame arms the window: a whole one is in
 	// flight, so the sender holds.
-	sess.handleDataPacket(gen, userPacket(t, "server", windowTopic, echo(0)))
+	sess.handleDataPacket(gen, userPacket(t, "server", lkdata.WindowTopic, echo(0)))
 	if !held() {
 		t.Fatal("a window in flight to a destination that speaks the window does not hold")
 	}
 
-	sess.handleDataPacket(gen, userPacket(t, "third", windowTopic, echo(relayWindow)))
-	sess.handleDataPacket(gen, sidWindowPacket(t, "PA_server", echo(relayWindow)))
+	sess.handleDataPacket(gen, userPacket(t, "third", lkdata.WindowTopic, echo(lkdata.RelayWindow)))
+	sess.handleDataPacket(gen, sidWindowPacket(t, "PA_server", echo(lkdata.RelayWindow)))
 	if !held() {
 		t.Fatal("an echo from someone other than the destination moved its window")
 	}
-	if gen.marks("PA_server") {
+	if gen.plane.Marks("PA_server") {
 		t.Fatal("a sender the SFU named only by its sid was taken for a peer that speaks the window")
 	}
-	sess.handleDataPacket(gen, userPacket(t, "server", windowTopic, echo(relayWindow)))
+	sess.handleDataPacket(gen, userPacket(t, "server", lkdata.WindowTopic, echo(lkdata.RelayWindow)))
 	if held() {
 		t.Fatal("the destination's own echo of everything in flight left the sender held")
 	}
 
 	// A Reset starts the window over, past every count before it.
-	gen.win.Reset("server")
-	gen.win.Sent("server", relayWindow, now)
-	gen.win.Arm("server")
-	sess.handleDataPacket(gen, userPacket(t, "server", windowTopic, echo(relayWindow)))
+	gen.plane.Windows().Reset("server")
+	gen.plane.Windows().Sent("server", lkdata.RelayWindow, now)
+	gen.plane.Windows().Arm("server")
+	sess.handleDataPacket(gen, userPacket(t, "server", lkdata.WindowTopic, echo(lkdata.RelayWindow)))
 	if !held() {
 		t.Fatal("an echo from before a Reset moved the window after it")
 	}
-	sess.handleDataPacket(gen, userPacket(t, "server", windowTopic, echo(2*relayWindow)))
+	sess.handleDataPacket(gen, userPacket(t, "server", lkdata.WindowTopic, echo(2*lkdata.RelayWindow)))
 	if held() {
 		t.Fatal("an echo of the new window's count left the sender held")
 	}
@@ -297,7 +301,7 @@ func TestEchoFromAThirdIdentityMovesNothing(t *testing.T) {
 // sid.
 func sidWindowPacket(t *testing.T, sid string, frame []byte) []byte {
 	t.Helper()
-	topic := windowTopic
+	topic := lkdata.WindowTopic
 	return marshalPacket(t, &livekit.DataPacket{Value: &livekit.DataPacket_User{
 		User: &livekit.UserPacket{Payload: frame, ParticipantSid: sid, Topic: &topic},
 	}})
@@ -332,11 +336,12 @@ func TestATeardownMidLookIsSessionClosed(t *testing.T) {
 	const trials = 500
 	for trial := range trials {
 		s := &Session{closeCh: make(chan struct{})}
+		s.initLanes(engine.Config{})
 		gen := newGeneration(nil)
-		gen.win = relaywin.New(relaywin.Timing{Window: 1, Retry: time.Nanosecond})
-		gen.win.Arm("peer")
-		gen.win.Sent("peer", 1, time.Now())
-		epoch := gen.win.Epoch("peer")
+		gen.setPlane(lkdata.NewPlane(relaywin.Timing{Window: 1, Retry: time.Nanosecond}))
+		gen.plane.Windows().Arm("peer")
+		gen.plane.Windows().Sent("peer", 1, time.Now())
+		epoch := gen.plane.Windows().Epoch("peer")
 
 		held := make(chan error, 1)
 		go func() { held <- s.awaitRelayWindow(gen, "peer", epoch) }()
@@ -362,13 +367,13 @@ func TestATeardownMidLookIsSessionClosed(t *testing.T) {
 func TestWindowFramesNeverReachOnData(t *testing.T) {
 	sess, in := newCallbackSession(t)
 	gen := newGeneration(nil)
-	storeString(&gen.identity, "self")
+	gen.plane.SetLocal("self")
 	for name, packet := range map[string][]byte{
-		"a mark":             userPacket(t, "peer", windowTopic, windowFrame{kind: windowMark, counter: 7}.encode()),
-		"an echo":            userPacket(t, "peer", windowTopic, windowFrame{kind: windowEcho, counter: 7}.encode()),
-		"another version":    userPacket(t, "peer", windowTopic, append([]byte{2}, make([]byte, 13)...)),
-		"a short frame":      userPacket(t, "peer", windowTopic, []byte{1, 1}),
-		"a frame from a sid": sidWindowPacket(t, "PA_peer", windowFrame{kind: windowMark}.encode()),
+		"a mark":             userPacket(t, "peer", lkdata.WindowTopic, lkdata.WindowFrame{Kind: lkdata.WindowMark, Counter: 7}.Encode()),
+		"an echo":            userPacket(t, "peer", lkdata.WindowTopic, lkdata.WindowFrame{Kind: lkdata.WindowEcho, Counter: 7}.Encode()),
+		"another version":    userPacket(t, "peer", lkdata.WindowTopic, append([]byte{2}, make([]byte, 13)...)),
+		"a short frame":      userPacket(t, "peer", lkdata.WindowTopic, []byte{1, 1}),
+		"a frame from a sid": sidWindowPacket(t, "PA_peer", lkdata.WindowFrame{Kind: lkdata.WindowMark}.Encode()),
 	} {
 		sess.handleDataPacket(gen, packet)
 		select {
@@ -383,7 +388,7 @@ func TestWindowFramesNeverReachOnData(t *testing.T) {
 	serverID, clientID := server.localIdentity(), client.localIdentity()
 	fake.slowLeg(serverID, 400_000)
 	fake.slowLeg(clientID, 400_000)
-	const load = 3 * relayWindow
+	const load = 3 * lkdata.RelayWindow
 	up := startBulk(func(p []byte) error { return client.SendTo(serverID, p) }, "up", load, slowLegRecord)
 	down := startBulk(func(p []byte) error { return server.SendTo(clientID, p) }, "down", load, slowLegRecord)
 	for _, w := range []*bulkWriter{up, down} {
@@ -403,7 +408,7 @@ func TestWindowFramesNeverReachOnData(t *testing.T) {
 		}
 	}
 	for who, id := range map[string]string{"server": serverID, "client": clientID} {
-		if fake.framesFrom(id, windowTopic) == 0 {
+		if fake.framesFrom(id, lkdata.WindowTopic) == 0 {
 			t.Fatalf("the %s put no window frame on the wire", who)
 		}
 	}
@@ -419,7 +424,7 @@ func TestDeadAfterBackstop(t *testing.T) {
 	url, fake := newFakeConnector(t)
 	server, _, client, _ := windowPair(t, url, func(s *Session) {
 		s.relayTiming = relaywin.Timing{
-			Window: relayWindow, MarkEvery: relayMarkEvery,
+			Window: lkdata.RelayWindow, MarkEvery: lkdata.RelayMarkEvery,
 			ProbeAfter: 200 * time.Millisecond, DeadAfter: deadAfter, Retry: 50 * time.Millisecond,
 		}
 	})
@@ -474,7 +479,7 @@ func TestBulkBothWaysAsymmetricLegs(t *testing.T) {
 	if least := int(downRate*watch.Seconds()) / 2; downloaded < least {
 		t.Fatalf("the download moved %d bytes, want at least %d", downloaded, least)
 	}
-	if uploaded < relayWindow {
+	if uploaded < lkdata.RelayWindow {
 		t.Fatalf("the upload moved %d bytes, not even its first window", uploaded)
 	}
 	if most := int(upRate*watch.Seconds()) / 2; uploaded > most {
@@ -697,7 +702,7 @@ func TestAPeerThatLeftKeepsNoWindow(t *testing.T) {
 				}
 			}
 			server.RetirePeer(to)
-			if n := server.current().win.Len(); n != 0 {
+			if n := server.current().plane.Windows().Len(); n != 0 {
 				t.Fatalf("the server keeps %d relay windows once its only client has left, want 0", n)
 			}
 		})
@@ -717,7 +722,7 @@ func TestAPeerThatLeftKeepsNoWindow(t *testing.T) {
 // has not moved, so it is the size a window starts at.
 func TestDatagramsCountAndDropOnlyPastWPlusD(t *testing.T) {
 	const size = 1024
-	budget := relayWindow + datagramSlack
+	budget := lkdata.RelayWindow + lkdata.DatagramSlack
 
 	t.Run("a window that is on", func(t *testing.T) {
 		url, fake := newFakeConnector(t)
@@ -725,10 +730,10 @@ func TestDatagramsCountAndDropOnlyPastWPlusD(t *testing.T) {
 		to := client.localIdentity()
 		fake.slowLeg(to, 0)
 		gen := server.current()
-		onBudget := int(gen.win.Size(to)) + datagramSlack //nolint:gosec // a window is at most relayWindow, which fits
+		onBudget := int(gen.plane.Windows().Size(to)) + lkdata.DatagramSlack //nolint:gosec // a window is at most relayWindow, which fits
 
 		went := 0
-		for gen.lossyDrops.Load() == 0 && went < 2*onBudget/size {
+		for gen.plane.LossyDrops() == 0 && went < 2*onBudget/size {
 			if err := server.SendDatagramTo(to, taggedPayload("dgram", went, size)); err != nil {
 				t.Fatal(err)
 			}
@@ -744,7 +749,7 @@ func TestDatagramsCountAndDropOnlyPastWPlusD(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if dropped := gen.lossyDrops.Load(); dropped != 9 {
+		if dropped := gen.plane.LossyDrops(); dropped != 9 {
 			t.Fatalf("%d datagrams were dropped past the window and its slack, want every one of the 9", dropped)
 		}
 		// The datagrams filled the window for the byte stream too.
@@ -773,14 +778,14 @@ func TestDatagramsCountAndDropOnlyPastWPlusD(t *testing.T) {
 			_, ok := clientGot.arrival("again", 0)
 			return ok
 		})
-		if dropped := gen.lossyDrops.Load(); dropped != 9 {
+		if dropped := gen.plane.LossyDrops(); dropped != 9 {
 			t.Fatalf("%d datagrams dropped in all, want the 9 sent past the onBudget", dropped)
 		}
 	})
 
 	t.Run("a window that is off", func(t *testing.T) {
 		url, fake := newFakeConnector(t)
-		fake.swallow(windowTopic)
+		fake.swallow(lkdata.WindowTopic)
 		server, _, client, _ := windowPair(t, url)
 		to := client.localIdentity()
 		fake.slowLeg(to, 0)
@@ -789,7 +794,7 @@ func TestDatagramsCountAndDropOnlyPastWPlusD(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if dropped := server.current().lossyDrops.Load(); dropped != 0 {
+		if dropped := server.current().plane.LossyDrops(); dropped != 0 {
 			t.Fatalf("%d datagrams to a peer that never echoes were dropped", dropped)
 		}
 	})
@@ -864,7 +869,7 @@ func TestUDPUnderConcurrentPull(t *testing.T) {
 	pull := startBulk(func(p []byte) error { return server.SendTo(to, p) }, "bulk", 16<<20, slowLegRecord)
 	t.Cleanup(pull.halt)
 	waitFor(t, 10*time.Second, "the pull to fill the leg", func() bool {
-		return fake.queuedTo(to) >= relayWindow/2
+		return fake.queuedTo(to) >= lkdata.RelayWindow/2
 	})
 	time.Sleep(time.Second)
 	pulled := clientGot.streamBytes()
@@ -877,7 +882,7 @@ func TestUDPUnderConcurrentPull(t *testing.T) {
 		}
 		time.Sleep(every)
 	}
-	late := time.Duration(relayWindow+datagramSlack)*time.Second/rate + time.Second
+	late := time.Duration(lkdata.RelayWindow+lkdata.DatagramSlack)*time.Second/rate + time.Second
 	time.Sleep(late)
 
 	arrived := 0
@@ -892,7 +897,7 @@ func TestUDPUnderConcurrentPull(t *testing.T) {
 		}
 	}
 	if arrived < datagrams*9/10 {
-		t.Fatalf("%d of %d datagrams arrived beside the pull, %d dropped", arrived, datagrams, server.current().lossyDrops.Load())
+		t.Fatalf("%d of %d datagrams arrived beside the pull, %d dropped", arrived, datagrams, server.current().plane.LossyDrops())
 	}
 	if moved := clientGot.streamBytes() - pulled; moved < int(rate*(float64(datagrams)*every.Seconds()))/2 {
 		t.Fatalf("the pull moved %d bytes beside the datagrams", moved)
@@ -945,9 +950,9 @@ func TestAReliableSendGoesBesideADatagramFlood(t *testing.T) {
 	}()
 	gen := server.current()
 	waitFor(t, 10*time.Second, "the flood to fill the window and its slack", func() bool {
-		return gen.lossyDrops.Load() > 0
+		return gen.plane.LossyDrops() > 0
 	})
 
-	budget := time.Duration(relayWindow+datagramSlack)*time.Second/rate + relayProbeAfter + time.Second
+	budget := time.Duration(lkdata.RelayWindow+lkdata.DatagramSlack)*time.Second/rate + lkdata.RelayProbeAfter + time.Second
 	pingWithin(t, server, clientGot, fake, to, budget, "the datagram flood")
 }
