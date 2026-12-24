@@ -1,0 +1,251 @@
+package gate
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	authBitrix24 "github.com/openlibrecommunity/olcrtc/internal/auth/bitrix24"
+)
+
+// ai-generated: the whole file (the gate's minter: a host pair asked of the
+// portal with the gate's own session, for the server under test).
+
+const (
+	// envBitrix24Session is the session the pairs are minted with.
+	envBitrix24Session = "OLCRTC_GATE_BITRIX24_SESSION"
+	// minSessionValue is the shortest cookie value withheld on its own: a
+	// shorter one is a flag or a language code and would blot ordinary text.
+	minSessionValue = 8
+
+	mintTimeout   = 15 * time.Second
+	mintBodyLimit = 4 << 20
+	mintPath      = "/bitrix/services/main/ajax.php"
+	mintAction    = "call.Call.getCallToken"
+	mintCSRF      = "invalid_csrf"
+)
+
+var (
+	// ErrGateBitrix24Session is a portal that does not take the gate's
+	// session: it ran out, or none was given.
+	ErrGateBitrix24Session = errors.New("gate: the portal refused the gate's session (refresh GATE_BITRIX24_SESSION)")
+
+	errMint = errors.New("gate: bitrix24 mint failed")
+)
+
+// minter asks one portal for one pair.
+type minter struct {
+	client  http.Client
+	room    authBitrix24.Room
+	session string
+}
+
+// mintPair asks the portal for a host's pair of the room with the signed-in
+// session, a Cookie header's value. The pair carries no reuse time. A new
+// pair voids the one minted before it for the same conference. No error
+// names the portal, the conference or the session.
+func mintPair(
+	ctx context.Context, c *http.Client, room authBitrix24.Room, session string,
+) (authBitrix24.Pair, error) {
+	if session == "" {
+		return authBitrix24.Pair{}, ErrGateBitrix24Session
+	}
+	m := minter{client: *c, room: room, session: session}
+	m.client.Jar = nil
+	m.client.Timeout = mintTimeout
+	m.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	pair, err := m.pair(ctx)
+	if err != nil {
+		label, _, _ := strings.Cut(room.Portal, ".")
+		secrets := append(sessionSecrets(session), room.Portal, label, room.Alias)
+		return authBitrix24.Pair{}, fmt.Errorf("mint: %w", authBitrix24.Withhold(err, secrets...))
+	}
+	return pair, nil
+}
+
+// pair runs the guest page for the chat, the same page signed in for the
+// session id, and the token call.
+func (m *minter) pair(ctx context.Context) (authBitrix24.Pair, error) {
+	var none authBitrix24.Pair
+	page, status, err := m.page(ctx, "")
+	if err != nil {
+		return none, err
+	}
+	if status != http.StatusOK || page.ChatID == "" {
+		return none, fmt.Errorf("%w: conference page: status %d, no chat id", errMint, status)
+	}
+	signed, status, err := m.page(ctx, m.session)
+	switch {
+	case err != nil:
+		return none, err
+	case turnedAway(status):
+		return none, fmt.Errorf("%w: signed-in page: status %d", ErrGateBitrix24Session, status)
+	case status != http.StatusOK:
+		return none, fmt.Errorf("%w: signed-in page: status %d", errMint, status)
+	case signed.SessID == "":
+		return none, fmt.Errorf("%w: signed-in page: no sessid", ErrGateBitrix24Session)
+	}
+	return m.token(ctx, page.ChatID, signed.SessID)
+}
+
+// turnedAway says whether a status turns the session away: a redirect to the
+// sign-in page or a 4xx that does not only ask to wait.
+func turnedAway(status int) bool {
+	later := status == http.StatusRequestTimeout || status == http.StatusTooManyRequests
+	return status >= 300 && status < 500 && !later
+}
+
+func (m *minter) page(ctx context.Context, cookie string) (authBitrix24.GuestPage, int, error) {
+	status, body, err := m.send(ctx, http.MethodGet, "/video/"+m.room.Alias, "", cookie, "")
+	if err != nil {
+		return authBitrix24.GuestPage{}, 0, err
+	}
+	return authBitrix24.ReadGuestPage(body), status, nil
+}
+
+// send does one request as the browser on the portal's page would. The URL,
+// which holds the session id, is taken out of a transport error.
+func (m *minter) send(ctx context.Context, method, pathQuery, form, cookie, csrf string) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, m.room.Origin()+pathQuery, strings.NewReader(form))
+	if err != nil {
+		return 0, nil, fmt.Errorf("%w: build request: %w", errMint, err)
+	}
+	authBitrix24.BrowserHeaders(req.Header, m.room.Origin(), form != "")
+	if cookie != "" {
+		req.Header.Set("Cookie", cookie)
+	}
+	if csrf != "" {
+		req.Header.Set("X-Bitrix-Csrf-Token", csrf)
+	}
+	resp, err := m.client.Do(req)
+	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return 0, nil, fmt.Errorf("%w: %w", errMint, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, mintBodyLimit))
+	if err != nil {
+		return 0, nil, fmt.Errorf("%w: read answer: %w", errMint, err)
+	}
+	return resp.StatusCode, body, nil
+}
+
+// mintAnswer is the answer of getCallToken.
+type mintAnswer struct {
+	Status string `json:"status"`
+	Data   struct {
+		CallToken string `json:"callToken"` //nolint:tagliatelle // the service's own field names
+		UserToken string `json:"userToken"` //nolint:tagliatelle // the service's own field names
+	} `json:"data"`
+	Errors []struct {
+		Code       any `json:"code"`
+		CustomData struct {
+			CSRF string `json:"csrf"`
+		} `json:"customData"` //nolint:tagliatelle // the service's own field names
+	} `json:"errors"`
+}
+
+// token asks for the pair, once more if the portal renews the CSRF token.
+func (m *minter) token(ctx context.Context, chatID, sessid string) (authBitrix24.Pair, error) {
+	var (
+		answer mintAnswer
+		status int
+		body   []byte
+		err    error
+	)
+	for range 2 {
+		query := "action=" + mintAction + "&sessid=" + url.QueryEscape(sessid)
+		form := url.Values{"chatId": {chatID}, "sessid": {sessid}}.Encode()
+		status, body, err = m.send(ctx, http.MethodPost, mintPath+"?"+query, form, m.session, sessid)
+		if err != nil {
+			return authBitrix24.Pair{}, err
+		}
+		answer = mintAnswer{}
+		// The decoder's error can quote the body, which holds the tokens: an
+		// answer that does not decode is judged by what did.
+		_ = json.Unmarshal(body, &answer)
+		if len(answer.Errors) == 0 || answer.Errors[0].Code != mintCSRF || answer.Errors[0].CustomData.CSRF == "" {
+			break
+		}
+		sessid = answer.Errors[0].CustomData.CSRF
+	}
+	pair := authBitrix24.Pair{CallToken: answer.Data.CallToken, UserToken: answer.Data.UserToken}
+	switch {
+	case turnedAway(status) || (status == http.StatusOK && answer.Status == "error"):
+		return authBitrix24.Pair{}, fmt.Errorf("%w: getCallToken: status %d", ErrGateBitrix24Session, status)
+	case status != http.StatusOK || pair.CallToken == "" || pair.UserToken == "":
+		return authBitrix24.Pair{}, fmt.Errorf("%w: getCallToken: status %d, no pair", errMint, status)
+	}
+	return pair, nil
+}
+
+// writePairFile leaves the pair at path, readable by the owner alone, as the
+// server's pair source wants it.
+func writePairFile(path string, pair authBitrix24.Pair) error {
+	raw, err := json.Marshal(pair)
+	if err != nil {
+		return fmt.Errorf("write pair file: %w", err)
+	}
+	// A file already there keeps its own mode, so it goes first.
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("write pair file: %w", err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		return fmt.Errorf("write pair file: %w", err)
+	}
+	return nil
+}
+
+// mintClient is the client the pairs are asked with.
+func mintClient() *http.Client { return &http.Client{Timeout: mintTimeout} }
+
+// sessionSecrets is what of a session must never leave a run: the whole
+// Cookie value and each cookie's own value.
+func sessionSecrets(session string) []string {
+	if session == "" {
+		return nil
+	}
+	out := []string{session}
+	for cookie := range strings.SplitSeq(session, ";") {
+		_, value, ok := strings.Cut(cookie, "=")
+		if value = strings.TrimSpace(value); ok && len(value) >= minSessionValue && !slices.Contains(out, value) {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
+// mintInto mints a pair for the room link into path, and keeps its tokens
+// among the run's secrets.
+func (t *LocalTarget) mintInto(ctx context.Context, link, path string) error {
+	room, err := authBitrix24.ParseRoom(link)
+	if err != nil {
+		return fmt.Errorf("bitrix24: %w", err)
+	}
+	pair, err := mintPair(ctx, t.portalClient, room, t.opts.Bitrix24Session)
+	if err != nil {
+		return fmt.Errorf("bitrix24: %w", err)
+	}
+	t.mintedMu.Lock()
+	t.minted = append(t.minted, pair.CallToken, pair.UserToken)
+	t.mintedMu.Unlock()
+	return writePairFile(path, pair)
+}
+
+// mintedTokens is every token the run's pairs held so far.
+func (t *LocalTarget) mintedTokens() []string {
+	t.mintedMu.Lock()
+	defer t.mintedMu.Unlock()
+	return slices.Clone(t.minted)
+}

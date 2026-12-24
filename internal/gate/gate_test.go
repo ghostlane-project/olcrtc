@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	authBitrix24 "github.com/openlibrecommunity/olcrtc/internal/auth/bitrix24"
 	"github.com/openlibrecommunity/olcrtc/internal/link"
 	"github.com/openlibrecommunity/olcrtc/internal/transport"
 	"github.com/openlibrecommunity/olcrtc/mobile"
@@ -40,6 +41,7 @@ const (
 	envKTalkRooms    = "OLCRTC_GATE_KTALK_ROOMS"
 	envMaxRooms      = "OLCRTC_GATE_MAX_ROOMS"
 	envVkTeamsRooms  = "OLCRTC_GATE_VKTEAMS_ROOMS" // ai-generated: the variable (vkteams carrier)
+	envBitrix24Rooms = "OLCRTC_GATE_BITRIX24_ROOMS"
 	envJitsiHosts    = "OLCRTC_GATE_JITSI_HOSTS"
 	envEngineCommit  = "OLCRTC_GATE_ENGINE_COMMIT"
 	envEngineRef     = "OLCRTC_GATE_ENGINE_REF"
@@ -107,6 +109,13 @@ var (
 	// ai-generated: the flag (vkteams carrier).
 	gateVkTeams = flag.String("olcrtc.gate-vkteams-rooms", "",
 		"VK Teams room pool, comma-separated join links (calls.myteam.mail.ru/join/<hash>); else "+envVkTeamsRooms)
+	gateBitrix24 = flag.String("olcrtc.gate-bitrix24-rooms", "",
+		"Bitrix24 guest link pool, comma-separated (https://<portal>/video/<alias>); else "+envBitrix24Rooms)
+	gateBitrix24Session = flag.String("olcrtc.gate-bitrix24-session", "",
+		"signed-in portal session, a Cookie header's value; a flag shows in the process list, so prefer "+
+			envBitrix24Session)
+	gateBitrix24MintTo = flag.String("olcrtc.gate-bitrix24-mint-to", "",
+		"TestGateMintPair: mint one pair from the first Bitrix24 room into this file")
 	gateJitsiHosts = flag.String("olcrtc.gate-jitsi-hosts", "",
 		"comma-separated Jitsi hosts to use instead of the instance list; else "+envJitsiHosts)
 	gateInstances = flag.String("olcrtc.gate-jitsi-instances", instancesFile,
@@ -377,6 +386,9 @@ func localTarget(t *testing.T, root, dtlsProfile string, dry bool) (*LocalTarget
 		KTalkRooms:    listOf(*gateKTalk, os.Getenv(envKTalkRooms)),
 		MaxRooms:      listOf(*gateMaxRooms, os.Getenv(envMaxRooms)),
 		VkTeamsRooms:  listOf(*gateVkTeams, os.Getenv(envVkTeamsRooms)), // ai-generated: the wiring (vkteams carrier)
+		Bitrix24Rooms: listOf(*gateBitrix24, os.Getenv(envBitrix24Rooms)),
+		// ai-generated: trimmed, one stray line break would end the header.
+		Bitrix24Session: bitrix24Session(),
 		// ai-generated: trimmed as the WB token is, one stray line break
 		// and the pair joins under half a key.
 		MaxKeys: maxKeys(os.Getenv(EnvMaxKeys)),
@@ -395,6 +407,37 @@ func localTarget(t *testing.T, root, dtlsProfile string, dry bool) (*LocalTarget
 		t.Fatal(err)
 	}
 	return lt, localSecrets(opts)
+}
+
+// bitrix24Session is the flag's session, else the environment's, trimmed.
+func bitrix24Session() string {
+	return strings.TrimSpace(cmp.Or(*gateBitrix24Session, os.Getenv(envBitrix24Session)))
+}
+
+// TestGateMintPair mints one pair by hand, from the first room of the pool
+// with the run's session, into -olcrtc.gate-bitrix24-mint-to: a live check of
+// a session and a source for a server run outside the gate.
+//
+// ai-generated: this test.
+func TestGateMintPair(t *testing.T) {
+	if *gateBitrix24MintTo == "" {
+		t.Skip("no -olcrtc.gate-bitrix24-mint-to")
+	}
+	rooms := listOf(*gateBitrix24, os.Getenv(envBitrix24Rooms))
+	if len(rooms) == 0 {
+		t.Fatalf("no room: set %s", envBitrix24Rooms)
+	}
+	room, err := authBitrix24.ParseRoom(rooms[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := mintPair(context.Background(), mintClient(), room, bitrix24Session())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writePairFile(fromRoot(moduleRoot(t), *gateBitrix24MintTo), pair); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // startOrigin serves the local load for the test's length.
@@ -418,6 +461,7 @@ func startOrigin(t *testing.T) *Origin {
 // list is public.
 func localSecrets(o LocalOptions) []string {
 	out := []string{o.WBStreamToken}
+	out = append(out, sessionSecrets(o.Bitrix24Session)...)
 	for _, e := range o.TelemostRooms {
 		out = append(out, e, TelemostURL(e))
 	}

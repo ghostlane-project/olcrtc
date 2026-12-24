@@ -61,7 +61,7 @@ func TestEvaluateEachRuleWithAPassAndAFail(t *testing.T) {
 }
 
 func TestEvaluateUnknownScenarioFails(t *testing.T) {
-	if got := Evaluate("S9", Metrics{}, Local); len(got) != 1 || !strings.Contains(got[0], "no rules") {
+	if got := Evaluate("S99", Metrics{}, Local); len(got) != 1 || !strings.Contains(got[0], "no rules") {
 		t.Fatalf("unknown scenario verdict = %v", got)
 	}
 }
