@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -402,5 +403,248 @@ func TestTheBitrix24MaskBlockMasksLinksAndSession(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("the block masks %q, want %q", got, want)
+	}
+}
+
+// ai-generated: the rest of the file, S9 (a host that leaves and returns) and
+// S10 (ten guests).
+
+func TestS9AndS10ApplyOnlyToTheBitrix24PairInTheCliFlavourOnTheLocalTarget(t *testing.T) {
+	local := bitrixTarget(t, fakeBitrix)
+	for id, name := range map[string]string{"S9": "host leaves and returns", "S10": "ten guests"} {
+		s := scenario(t, id)
+		if s.Name != name {
+			t.Errorf("%s is named %q, want %q", id, s.Name, name)
+		}
+		if !s.Applies(local, bitrixPair, cliFlavour) {
+			t.Errorf("%s does not apply to bitrix24/datachannel, cli, local", id)
+		}
+		if s.Applies(local, bitrixPair, mobileFlavour) || s.Applies(local, ktalkPair, cliFlavour) ||
+			s.Applies(&LinkTarget{}, bitrixPair, cliFlavour) {
+			t.Errorf("%s applies to the mobile flavour, to ktalk or to a link target", id)
+		}
+	}
+	ids := make([]string, 0, 4)
+	for _, s := range scenariosFor(local, bitrixPair, cliFlavour) {
+		ids = append(ids, s.ID)
+	}
+	if want := []string{"S0", "S8", "S9", "S10"}; !slices.Equal(ids, want) {
+		t.Errorf("the cli cells run %q, want %q", ids, want)
+	}
+	for _, id := range []string{"S9", "S10"} {
+		if got := deadlineFor(id); got != 2*cellDeadline {
+			t.Errorf("deadline of %s = %s, want %s", id, got, 2*cellDeadline)
+		}
+	}
+}
+
+func TestS9Verdict(t *testing.T) {
+	m := func(ok, total, worst float64) Metrics {
+		return Metrics{MetricHostReturnOK: ok, MetricHostReturnTotal: total, MetricHostReturnMsMax: worst}
+	}
+	if f := Evaluate("S9", m(5, 5, 9000), Local); len(f) != 0 {
+		t.Fatalf("a good cell fails: %v", f)
+	}
+	for _, tc := range []struct {
+		m    Metrics
+		want string
+	}{
+		{m(4, 5, 9000), "host_return_ok"},
+		{m(5, 5, 15001), "host_return_ms_max"},
+		{Metrics{MetricHostReturnOK: 5, MetricHostReturnTotal: 5}, "host_return_ms_max not measured"},
+	} {
+		if f := Evaluate("S9", tc.m, Local); len(f) != 1 || !strings.Contains(f[0], tc.want) {
+			t.Errorf("%v: failures = %v, want one naming %s", tc.m, f, tc.want)
+		}
+	}
+}
+
+func TestS10Verdict(t *testing.T) {
+	if f := Evaluate("S10", Metrics{MetricGuestsPullOK: 10, MetricGuestsPullTotal: 10}, Local); len(f) != 0 {
+		t.Fatalf("a good cell fails: %v", f)
+	}
+	f := Evaluate("S10", Metrics{MetricGuestsPullOK: 9, MetricGuestsPullTotal: 10}, Local)
+	if len(f) != 1 || !strings.Contains(f[0], "guests_pull_ok") {
+		t.Fatalf("a guest short: failures = %v", f)
+	}
+}
+
+// flakyHost answers a pull of the small resource only after fail tries since
+// the last restart.
+type flakyHost struct {
+	mu          sync.Mutex
+	fail, tries int
+}
+
+func (h *flakyHost) restart() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.tries = 0
+}
+
+func (h *flakyHost) RoundTrip(*http.Request) (*http.Response, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.tries++
+	if h.tries <= h.fail {
+		return nil, errors.New("no host yet")
+	}
+	return &http.Response{StatusCode: http.StatusOK,
+		Body: io.NopCloser(strings.NewReader(strings.Repeat("x", smallBytes)))}, nil
+}
+
+func TestRunS9RestartsFiveTimes(t *testing.T) {
+	host := &flakyHost{fail: 2}
+	restarts := 0
+	env := &Env{
+		Load: LoadURLs{Small: "http://origin.test/small"}, HTTP: &http.Client{Transport: host},
+		Logf: t.Logf, retryEvery: time.Millisecond,
+		RestartServer: func(context.Context) (time.Time, error) {
+			restarts++
+			host.restart()
+			return time.Now(), nil
+		},
+	}
+	m, err := runS9(context.Background(), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restarts != 5 || m[MetricHostReturnOK] != 5 || m[MetricHostReturnTotal] != 5 {
+		t.Fatalf("restarts %d, metrics %v, want 5 of 5", restarts, m)
+	}
+	if f := Evaluate("S9", m, Local); len(f) != 0 {
+		t.Fatalf("failures = %v", f)
+	}
+	env.RestartServer = func(context.Context) (time.Time, error) { return time.Time{}, errors.New("no server") }
+	m, err = runS9(context.Background(), env)
+	if err != nil || m[MetricHostReturnOK] != 0 {
+		t.Fatalf("restarts that fail: %v %v, want none returned", m, err)
+	}
+	if _, ok := m[MetricHostReturnMsMax]; ok {
+		t.Error("a time was measured with no host back")
+	}
+	if _, err := runS9(context.Background(), &Env{}); !errors.Is(err, ErrNoServerRestart) {
+		t.Errorf("no restart: err = %v", err)
+	}
+}
+
+func TestRunS10PullsThroughTenGuests(t *testing.T) {
+	env, _ := directEnv(t)
+	socks := startFakeSocks(t, nil)
+	var names []string
+	stopped := 0
+	env.ExtraClient = func(_ context.Context, _ Endpoint, name string) (*Tunnel, string, error) {
+		names = append(names, name)
+		if len(names) == 10 {
+			return nil, "", errors.New("the tenth does not come up")
+		}
+		return &Tunnel{SocksAddr: socks.addr(), Stop: func() { stopped++ }}, "", nil
+	}
+	m, err := runS10(context.Background(), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m[MetricGuestsPullOK] != 9 || m[MetricGuestsPullTotal] != 10 || stopped != 9 {
+		t.Fatalf("metrics %v, stopped %d, want 9 of 10 and 9 stopped", m, stopped)
+	}
+	slices.Sort(names)
+	if len(slices.Compact(names)) != 10 {
+		t.Errorf("the guests are named %q, want ten names", names)
+	}
+	if _, err := runS10(context.Background(), &Env{}); !errors.Is(err, ErrNoExtraClient) {
+		t.Errorf("no extra client: err = %v", err)
+	}
+}
+
+// S10's guests are clients like the cell's own: no relay hook.
+func TestAGuestClientRunsWithoutTheRelayHook(t *testing.T) {
+	t.Setenv("OLCRTC_TEST_ICE_RELAY", "turns443")
+	work, dir := t.TempDir(), t.TempDir()
+	lt := fakeLocal(t, work, LocalOptions{
+		Providers: []string{"bitrix24"}, Transports: []string{"datachannel"}, Bitrix24Rooms: []string{fakeBitrix},
+	}, `trap 'exit 0' TERM
+echo "hook [$OLCRTC_TEST_ICE_RELAY]"; echo "SOCKS5 server listening on 127.0.0.1:1"
+i=0; while [ "$i" -lt 600 ]; do sleep 0.05; i=$((i+1)); done`)
+	ep := Endpoint{Provider: "bitrix24", Transport: "datachannel", Room: fakeBitrix,
+		Key: strings.Repeat("ab", 32), DNS: "8.8.8.8:53"}
+	tun, rawLog, err := lt.startChildClient(context.Background(), ep, dir, "guest-1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tun.Stop)
+	if raw := readTargetFile(t, rawLog); !strings.Contains(raw, "hook []") {
+		t.Fatalf("the guest's environment:\n%s", raw)
+	}
+	tun.Stop()
+	if kept := readTargetFile(t, filepath.Join(dir, "guest-1.log")); !strings.Contains(kept, "hook []") {
+		t.Fatalf("the kept log:\n%s", kept)
+	}
+}
+
+// mintWatch counts, at each token call, the servers that have left by then.
+type mintWatch struct {
+	next http.RoundTripper
+	log  func() string
+	left []int
+}
+
+func (w *mintWatch) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodPost && w.log() != "" {
+		raw, err := os.ReadFile(w.log())
+		if err != nil {
+			return nil, err
+		}
+		w.left = append(w.left, strings.Count(string(raw), "leaving"))
+	}
+	return w.next.RoundTrip(r)
+}
+
+// A restart stops the server, then mints (a new pair voids the old one), then
+// starts a server in the same room on the same log.
+func TestARestartedServerHasANewPairInTheSameRoomAndLog(t *testing.T) {
+	portal := startPortal(t)
+	work, dir := t.TempDir(), t.TempDir()
+	lt := fakeLocal(t, work, LocalOptions{
+		Providers: []string{"bitrix24"}, Transports: []string{"datachannel"},
+		Bitrix24Rooms: []string{fakeBitrix}, Bitrix24Session: fakeSession,
+	}, `trap 'echo "leaving"; exit 0' TERM
+echo "Link connected"
+i=0; while [ "$i" -lt 600 ]; do sleep 0.05; i=$((i+1)); done`)
+	client := portal.client(t)
+	var serverLog string
+	watch := &mintWatch{next: client.Transport, log: func() string { return serverLog }}
+	client.Transport = watch
+	lt.portalClient = client
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ep, stop, err := lt.Open(ctx, bitrixPair, dir, OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	serverLog = ep.ServerLog
+	cell, endCell := context.WithCancel(ctx)
+	linked, err := lt.restartServer(cell, ep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endCell() // the new server outlives the cell that started it
+	time.Sleep(200 * time.Millisecond)
+	raw := readTargetFile(t, ep.ServerLog)
+	if linked.IsZero() || strings.Count(raw, "Link connected") != 2 || strings.Count(raw, "leaving") != 1 {
+		t.Fatalf("linked %v, log:\n%s", linked, raw)
+	}
+	// Two token calls a mint: the first is answered invalid_csrf.
+	if portal.mints != 2 || !slices.Equal(watch.left, []int{1, 1}) {
+		t.Fatalf("mints %d, servers gone at each token call %v, want the second mint after the stop",
+			portal.mints, watch.left)
+	}
+	stop()
+	kept := readTargetFile(t, filepath.Join(dir, serverLogName))
+	if strings.Count(kept, "leaving") != 2 {
+		t.Errorf("the kept log:\n%s", kept)
+	}
+	if _, err := lt.restartServer(context.Background(), ep); err == nil {
+		t.Error("a stopped pair's server was started again")
 	}
 }

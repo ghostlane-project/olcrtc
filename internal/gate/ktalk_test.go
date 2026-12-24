@@ -252,7 +252,7 @@ i=0; while [ "$i" -lt 600 ]; do sleep 0.05; i=$((i+1)); done`)
 	key := strings.Repeat("ab", 32)
 	ep := Endpoint{Provider: "ktalk", Transport: "datachannel", Room: fakeKTalk, Key: key,
 		Channel: "gate-000000000001", DNS: "8.8.8.8:53"}
-	tun, rawLog, err := lt.startRelayClient(context.Background(), ep, dir)
+	tun, rawLog, err := lt.startChildClient(context.Background(), ep, dir, relayClientName, true)
 	if err != nil {
 		t.Fatal(err)
 	}

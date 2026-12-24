@@ -172,6 +172,17 @@ type Env struct {
 	// the tunnel is stopped; Stop leaves the scrubbed log in the cell's
 	// directory.
 	RelayClient func(ctx context.Context, ep Endpoint) (tun *Tunnel, rawLog string, err error)
+	// RestartServer stops the pair's server, mints it a new pair and starts
+	// it again in the same room, returning when it joined; nil for targets
+	// that cannot (Link). S9 uses it.
+	// ai-generated: this field and the next two.
+	RestartServer func(ctx context.Context) (linked time.Time, err error)
+	// ExtraClient starts one more client of the endpoint as a child process,
+	// with no relay hook; nil for targets that cannot (Link). S10 uses it.
+	ExtraClient func(ctx context.Context, ep Endpoint, name string) (tun *Tunnel, rawLog string, err error)
+	// retryEvery is S9's pause between tries of a pull; zero means a second
+	// (tests shorten it).
+	retryEvery time.Duration
 	// handshake is how long the client's Start took to hand over a listening
 	// SOCKS port, the relay join and the handshake included. The runner times
 	// it; S0 records it, and records none while it is zero, so a run that
@@ -214,7 +225,10 @@ func Scenarios() []Scenario {
 	registryMu.Lock()
 	out := slices.Clone(registry)
 	registryMu.Unlock()
-	slices.SortFunc(out, func(a, b Scenario) int { return cmp.Compare(a.ID, b.ID) })
+	// ai-generated: by length first, so S10 follows S9.
+	slices.SortFunc(out, func(a, b Scenario) int {
+		return cmp.Or(cmp.Compare(len(a.ID), len(b.ID)), cmp.Compare(a.ID, b.ID))
+	})
 	return out
 }
 

@@ -265,7 +265,13 @@ func newEnv(o Options, pair Pair, client Client, ep Endpoint, dir string, sample
 	}
 	if lt, local := o.Target.(*LocalTarget); local {
 		env.RelayClient = func(ctx context.Context, ep Endpoint) (*Tunnel, string, error) {
-			return lt.startRelayClient(ctx, ep, dir)
+			return lt.startChildClient(ctx, ep, dir, relayClientName, true)
+		}
+		env.ExtraClient = func(ctx context.Context, ep Endpoint, name string) (*Tunnel, string, error) {
+			return lt.startChildClient(ctx, ep, dir, name, false)
+		}
+		env.RestartServer = func(ctx context.Context) (time.Time, error) {
+			return lt.restartServer(ctx, ep)
 		}
 		env.Delayed = func(ctx context.Context, opt OpenOptions) (Endpoint, func(), error) {
 			sub := filepath.Join(dir, "delay-"+opt.BridgeDelay.String())
@@ -347,10 +353,11 @@ func runCell(ctx context.Context, o Options, env *Env, s Scenario) error {
 }
 
 // deadlineFor is the time a scenario's cell has: the bulk transfers, S2 and
-// S3 and S8 (about 65 MiB over a relay leg), get twice the usual.
+// S3 and S8 (about 65 MiB over a relay leg), get twice the usual, as do S9
+// (five server starts) and S10 (ten clients and 100 MiB).
 func deadlineFor(id string) time.Duration {
 	switch id {
-	case "S2", "S3", "S8":
+	case "S2", "S3", "S8", "S9", idTenGuests:
 		return 2 * cellDeadline
 	}
 	return cellDeadline

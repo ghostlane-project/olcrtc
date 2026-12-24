@@ -2,10 +2,12 @@ package gate
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"slices"
 	"strconv"
 	"time"
@@ -77,6 +79,8 @@ func init() { //nolint:gochecknoinits // the registry is filled at load
 	Register(Scenario{ID: "S6", Name: "late server bridge", Applies: lateBridge, Run: runS6})
 	Register(Scenario{ID: "S7", Name: "phone memory", Applies: loadPair, Run: runS7})
 	Register(Scenario{ID: "S8", Name: "relay path", Applies: relayPath, Run: runS8})
+	Register(Scenario{ID: "S9", Name: "host leaves and returns", Applies: hostReturns, Run: runS9})
+	Register(Scenario{ID: idTenGuests, Name: "ten guests", Applies: hostReturns, Run: runS10})
 }
 
 // always runs a scenario on every pair with every flavour.
@@ -438,4 +442,130 @@ func countLines(path string, offset int64, substr string) (int, error) {
 		return true
 	})
 	return n, err
+}
+
+// ai-generated: the rest of the file, S9 and S10.
+
+const (
+	// hostReturnRounds is how many times S9 restarts the server.
+	hostReturnRounds = 5
+	// hostReturnBound is how long after the new server joined a pull must be
+	// whole.
+	hostReturnBound = 15 * time.Second
+	// hostReturnGiveUp ends the wait for one restart, well past the bound, so
+	// a slow return is still measured.
+	hostReturnGiveUp = time.Minute
+	// hostReturnTry bounds one pull, and hostReturnEvery is the pause after a
+	// failed one.
+	hostReturnTry   = 5 * time.Second
+	hostReturnEvery = time.Second
+	// guests is how many clients S10 runs at once.
+	guests = 10
+	// idTenGuests is S10's id, named in more than one place.
+	idTenGuests = "S10"
+)
+
+var (
+	// ErrNoServerRestart is S9 in a cell whose target cannot restart its
+	// server.
+	ErrNoServerRestart = errors.New("the target cannot restart its server")
+	// ErrNoExtraClient is S10 in a cell whose target cannot start more
+	// clients.
+	ErrNoExtraClient = errors.New("the target cannot start more clients")
+	errNoGuest       = errors.New("the guest did not come up")
+)
+
+// hostReturns runs S9 and S10: on the local target, for Bitrix24, whose host
+// is one side of the call, in the cli flavour (their clients are cli ones or
+// the cell's own, so one flavour plans them).
+func hostReturns(t Target, p Pair, client string) bool {
+	_, local := t.(*LocalTarget)
+	return local && p == Pair{providerBitrix24, transportData} && client == cliFlavour
+}
+
+// runS9 is a host that leaves and returns: the server is stopped and started
+// again, five times, and each time the cell's client, left running, must pull
+// the small resource whole again. The time is from the new server's join.
+func runS9(ctx context.Context, env *Env) (Metrics, error) {
+	if env.RestartServer == nil {
+		return nil, ErrNoServerRestart
+	}
+	m := Metrics{MetricHostReturnTotal: hostReturnRounds}
+	returned, worst := 0, time.Duration(0)
+	for i := range hostReturnRounds {
+		linked, err := env.RestartServer(ctx)
+		if err == nil {
+			err = pullUntilWhole(ctx, env)
+		}
+		if err != nil {
+			env.Logf("S9 restart %d: %v", i+1, err)
+			continue
+		}
+		returned++
+		worst = max(worst, time.Since(linked))
+	}
+	m[MetricHostReturnOK] = float64(returned)
+	// With no host back there is no time to report, and 0 would pass.
+	if returned > 0 {
+		m[MetricHostReturnMsMax] = ms(worst)
+	}
+	return m, nil
+}
+
+// pullUntilWhole pulls the small resource, again a moment after each failure,
+// until one pull is whole or hostReturnGiveUp passed; it returns the last
+// failure then.
+func pullUntilWhole(ctx context.Context, env *Env) error {
+	ctx, cancel := context.WithTimeout(ctx, hostReturnGiveUp)
+	defer cancel()
+	for {
+		try, done := context.WithTimeout(ctx, hostReturnTry)
+		_, err := Pull(try, env.HTTP, env.Load.Small, smallBytes)
+		done()
+		if err == nil || !pause(ctx, cmp.Or(env.retryEvery, hostReturnEvery)) {
+			return err
+		}
+	}
+}
+
+// runS10 is ten guests: ten more clients join, then each pulls the big
+// resource at once. A guest that did not come up counts as a failed pull.
+func runS10(ctx context.Context, env *Env) (Metrics, error) {
+	if env.ExtraClient == nil {
+		return nil, ErrNoExtraClient
+	}
+	var (
+		https [guests]*http.Client
+		stops []func()
+	)
+	defer func() {
+		for _, stop := range stops {
+			stop()
+		}
+	}()
+	for i := range https {
+		tun, _, err := env.ExtraClient(ctx, env.Endpoint, fmt.Sprintf("guest-%d", i+1))
+		if err != nil {
+			env.Logf("S10 guest %d: %v", i+1, err)
+			continue
+		}
+		stops = append(stops, tun.Stop)
+		dial, err := SocksDialer(tun.SocksAddr)
+		if err != nil {
+			env.Logf("S10 guest %d: %v", i+1, err)
+			continue
+		}
+		https[i] = HTTPClient(dial, 2*cellDeadline)
+	}
+	out := Parallel(ctx, guests, func(ctx context.Context, i int) (int64, error) {
+		if https[i] == nil {
+			return 0, errNoGuest
+		}
+		b, err := Pull(ctx, https[i], env.Load.Big, env.Load.BigBytes)
+		if err != nil {
+			env.Logf("S10 pull %d: %v", i+1, err)
+		}
+		return b, err
+	})
+	return Metrics{MetricGuestsPullOK: float64(out.OK), MetricGuestsPullTotal: float64(out.Total)}, nil
 }

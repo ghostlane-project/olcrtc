@@ -113,8 +113,9 @@ const (
 	// iceRelayEnv is the hook that puts a Jitsi session on the TURN-over-443
 	// relay path; only S8's relay client carries it.
 	iceRelayEnv = "OLCRTC_TEST_ICE_RELAY"
-	// relayClientLog is the relay client's scrubbed log in its cell's directory.
-	relayClientLog = "relay-client.log"
+	// relayClientName names S8's relay client: its private directory and its
+	// scrubbed log in its cell's directory.
+	relayClientName = "relay-client"
 	// socksLine is what a client logs once its SOCKS port listens.
 	socksLine = "SOCKS5 server listening on"
 )
@@ -251,6 +252,9 @@ type LocalTarget struct {
 
 	mintedMu sync.Mutex
 	minted   []string // the tokens of every pair minted
+
+	runningMu sync.Mutex
+	running   map[string]*server // each pair's server by its log's path
 
 	buildMu sync.Mutex
 	binary  string
@@ -408,6 +412,7 @@ func (t *LocalTarget) Open(ctx context.Context, p Pair, dir string, opt OpenOpti
 		removePairFile(ep.PairFile)
 		return Endpoint{}, nil, err
 	}
+	t.keepRunning(srv)
 	stop := func() {
 		srv.stop(filepath.Join(dir, serverLogName), t.secrets(ep))
 		removePairFile(ep.PairFile)
@@ -423,6 +428,42 @@ func (t *LocalTarget) Open(ctx context.Context, p Pair, dir string, opt OpenOpti
 	}
 	ep.ServerJoined = serverJoined(srv.log) // ai-generated: this line (the streaming reader)
 	return ep, stop, nil
+}
+
+// keepRunning remembers a pair's server, for restartServer.
+//
+// ai-generated: this function and restartServer.
+func (t *LocalTarget) keepRunning(s *server) {
+	t.runningMu.Lock()
+	defer t.runningMu.Unlock()
+	if t.running == nil {
+		t.running = make(map[string]*server)
+	}
+	t.running[s.log] = s
+}
+
+// restartServer stops the server behind ep, mints it a new pair where it has
+// a pair file, and starts it again in the same room on the same log. It
+// returns when the new server joined. The mint follows the stop: a new pair
+// voids the one minted before it.
+func (t *LocalTarget) restartServer(ctx context.Context, ep Endpoint) (time.Time, error) {
+	t.runningMu.Lock()
+	srv := t.running[ep.ServerLog]
+	t.runningMu.Unlock()
+	if srv == nil {
+		return time.Time{}, fmt.Errorf("restart: %w", ErrServerExited)
+	}
+	err := srv.restart(ctx, t.linkWait, func() error {
+		if ep.PairFile == "" {
+			return nil
+		}
+		return t.mintInto(ctx, ep.Room, ep.PairFile)
+	})
+	if err != nil {
+		tail := clip(Scrub(lastLine(srv.log), t.secrets(ep)...))
+		return time.Time{}, fmt.Errorf("restart: %w; last server line: %s", err, tail)
+	}
+	return time.Now(), nil
 }
 
 // pairFile mints a pair for the room into a fresh private directory and
@@ -611,13 +652,17 @@ func RenderServerConfig(ep Endpoint, token string) string {
 	return strings.Join(append(lines, "debug: true"), "\n") + "\n"
 }
 
-// startRelayClient runs the gate's tagged binary as a mode: cnc client on the
-// endpoint, with the relay-only hook (OLCRTC_TEST_ICE_RELAY=turns443) handed
-// to it alone, and returns once its SOCKS port listens. Its config and raw
-// log are in a private directory (0700, the files 0600). The string is the
-// raw log's path, valid until the tunnel is stopped; Stop sends SIGTERM and
-// leaves the scrubbed log at dir/relay-client.log.
-func (t *LocalTarget) startRelayClient(ctx context.Context, ep Endpoint, dir string) (*Tunnel, string, error) {
+// startChildClient runs the gate's tagged binary as a mode: cnc client on the
+// endpoint and returns once its SOCKS port listens. With relay it gets the
+// relay-only hook (OLCRTC_TEST_ICE_RELAY=turns443), which no other child has.
+// Its config and raw log are in a private directory (0700, the files 0600).
+// The string is the raw log's path, valid until the tunnel is stopped; Stop
+// sends SIGTERM and leaves the scrubbed log at dir/<name>.log.
+//
+// ai-generated: the name and the relay choice.
+func (t *LocalTarget) startChildClient(
+	ctx context.Context, ep Endpoint, dir, name string, relay bool,
+) (*Tunnel, string, error) {
 	binary, err := t.build(ctx)
 	if err != nil {
 		return nil, "", err
@@ -626,20 +671,22 @@ func (t *LocalTarget) startRelayClient(ctx context.Context, ep Endpoint, dir str
 	if err != nil {
 		return nil, "", err
 	}
-	env := childEnv(os.Environ(), iceRelayEnv+"=turns443")
-	child, err := startChild(ctx, binary, t.opts.WorkDir, "relay-", RenderClientConfig(ep, port), env)
+	env := childEnv(os.Environ())
+	if relay {
+		env = childEnv(os.Environ(), iceRelayEnv+"=turns443")
+	}
+	child, err := startChild(ctx, binary, t.opts.WorkDir, name+"-", RenderClientConfig(ep, port), env)
 	if err != nil {
 		return nil, "", err
 	}
-	secrets := t.secrets(ep)
-	stop := sync.OnceFunc(func() { child.stop(filepath.Join(dir, relayClientLog), secrets) })
+	stop := sync.OnceFunc(func() { child.stop(filepath.Join(dir, name+".log"), t.secrets(ep)) })
 	if err := waitForLine(child.log, socksLine, startBudget, child.exited); err != nil {
-		tail := clip(Scrub(lastLine(child.log), secrets...))
+		tail := clip(Scrub(lastLine(child.log), t.secrets(ep)...))
 		stop()
 		if ctx.Err() != nil {
-			return nil, "", fmt.Errorf("relay client: %w", ctx.Err())
+			return nil, "", fmt.Errorf("%s: %w", name, ctx.Err())
 		}
-		return nil, "", fmt.Errorf("relay client: %w; last line: %s", err, tail)
+		return nil, "", fmt.Errorf("%s: %w; last line: %s", name, err, tail)
 	}
 	return &Tunnel{SocksAddr: net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), Stop: stop}, child.log, nil
 }
@@ -712,14 +759,18 @@ func childEnv(base []string, extra ...string) []string {
 	return append(out, extra...)
 }
 
-// server is one child mode: srv process and the private directory it runs
-// from: its YAML and its raw log.
+// server is one child olcrtc process and the private directory it runs from:
+// its YAML and its raw log.
 type server struct {
 	dir    string
 	log    string
-	cancel context.CancelFunc
-	exited chan struct{}
-	once   sync.Once
+	binary string
+	env    []string
+
+	mu      sync.Mutex // guards the process below against a restart and a stop
+	cancel  context.CancelFunc
+	exited  chan struct{}
+	stopped bool
 }
 
 // startServer writes cfg into a fresh private directory under work and runs
@@ -744,25 +795,93 @@ func startChild(ctx context.Context, binary, work, prefix, cfg string, env []str
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
+	s := &server{dir: dir, log: logPath, binary: binary, env: env}
+	if err := s.launch(ctx, logFile); err != nil {
+		_ = os.RemoveAll(dir)
+		return nil, err
+	}
+	return s, nil
+}
+
+// launch starts the process with its output into logFile, which it closes.
+//
+// ai-generated: this function, halt, restart and waitLinked.
+func (s *server) launch(ctx context.Context, logFile *os.File) error {
 	runCtx, cancel := context.WithCancel(ctx)
-	cmd := exec.CommandContext(runCtx, binary, cfgPath)
+	cmd := exec.CommandContext(runCtx, s.binary, filepath.Join(s.dir, "srv.yaml")) //nolint:gosec // the gate's own build
 	cmd.Stdout, cmd.Stderr = logFile, logFile
-	cmd.Env = env
+	cmd.Env = s.env
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = stopGrace
-	err = cmd.Start()
+	err := cmd.Start()
 	_ = logFile.Close() // the child holds its own descriptor
 	if err != nil {
 		cancel()
-		_ = os.RemoveAll(dir)
-		return nil, fmt.Errorf("start child: %w", err)
+		return fmt.Errorf("start child: %w", err)
 	}
-	s := &server{dir: dir, log: logPath, cancel: cancel, exited: make(chan struct{})}
+	exited := make(chan struct{})
+	s.cancel, s.exited = cancel, exited
 	go func() {
 		_ = cmd.Wait()
-		close(s.exited)
+		close(exited)
 	}()
-	return s, nil
+	return nil
+}
+
+// halt ends the process and waits for it; a second call does nothing.
+func (s *server) halt() {
+	s.cancel()
+	<-s.exited
+}
+
+// restart halts the process, runs between, starts it again appending to the
+// same log and waits for it to join. The new process outlives ctx, which
+// bounds the wait alone: stop ends it.
+func (s *server) restart(ctx context.Context, wait time.Duration, between func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return ErrServerExited
+	}
+	s.halt()
+	if err := between(); err != nil {
+		return err
+	}
+	logFile, err := os.OpenFile(s.log, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("open server log: %w", err)
+	}
+	info, err := logFile.Stat()
+	if err != nil {
+		_ = logFile.Close()
+		return fmt.Errorf("open server log: %w", err)
+	}
+	if err := s.launch(context.WithoutCancel(ctx), logFile); err != nil {
+		return err
+	}
+	return s.waitLinked(ctx, info.Size(), wait)
+}
+
+// waitLinked waits for a join line past offset in the log.
+func (s *server) waitLinked(ctx context.Context, offset int64, wait time.Duration) error {
+	deadline := time.NewTimer(wait)
+	defer deadline.Stop()
+	tick := time.NewTicker(linePoll)
+	defer tick.Stop()
+	for {
+		if n, _ := countLines(s.log, offset, linkedLine); n > 0 {
+			return nil
+		}
+		select {
+		case <-s.exited:
+			return ErrServerExited
+		case <-ctx.Done():
+			return fmt.Errorf("wait for the join: %w", ctx.Err())
+		case <-deadline.C:
+			return fmt.Errorf("%w: %q within %s", ErrLineNotSeen, linkedLine, wait)
+		case <-tick.C:
+		}
+	}
 }
 
 // createPrivate writes the config and opens the log, both readable by the
@@ -781,12 +900,15 @@ func createPrivate(cfgPath, cfg, logPath string) (*os.File, error) {
 // stop ends the server, writes the scrubbed copy of its log to artifact and
 // removes the private directory. Only the first call does anything.
 func (s *server) stop(artifact string, secrets []string) {
-	s.once.Do(func() {
-		s.cancel()
-		<-s.exited
-		_ = ScrubFile(s.log, artifact, secrets...)
-		_ = os.RemoveAll(s.dir)
-	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return
+	}
+	s.stopped = true
+	s.halt()
+	_ = ScrubFile(s.log, artifact, secrets...)
+	_ = os.RemoveAll(s.dir)
 }
 
 // WaitForLine polls a log file until it contains substr.
