@@ -111,9 +111,6 @@ var (
 		"VK Teams room pool, comma-separated join links (calls.myteam.mail.ru/join/<hash>); else "+envVkTeamsRooms)
 	gateBitrix24 = flag.String("olcrtc.gate-bitrix24-rooms", "",
 		"Bitrix24 guest link pool, comma-separated (https://<portal>/video/<alias>); else "+envBitrix24Rooms)
-	gateBitrix24Session = flag.String("olcrtc.gate-bitrix24-session", "",
-		"signed-in portal session, a Cookie header's value; a flag shows in the process list, so prefer "+
-			envBitrix24Session)
 	gateBitrix24MintTo = flag.String("olcrtc.gate-bitrix24-mint-to", "",
 		"TestGateMintPair: mint one pair from the first Bitrix24 room into this file")
 	gateJitsiHosts = flag.String("olcrtc.gate-jitsi-hosts", "",
@@ -409,9 +406,10 @@ func localTarget(t *testing.T, root, dtlsProfile string, dry bool) (*LocalTarget
 	return lt, localSecrets(opts)
 }
 
-// bitrix24Session is the flag's session, else the environment's, trimmed.
+// bitrix24Session is the portal session the run mints with, from the
+// environment alone: a flag would show in the process list.
 func bitrix24Session() string {
-	return strings.TrimSpace(cmp.Or(*gateBitrix24Session, os.Getenv(envBitrix24Session)))
+	return strings.TrimSpace(os.Getenv(envBitrix24Session))
 }
 
 // TestGateMintPair mints one pair by hand, from the first room of the pool

@@ -56,7 +56,6 @@ go test -count=1 -tags olcrtc_lean -timeout 45m ./internal/gate -run '^TestGate$
 | `-olcrtc.gate-max-rooms` | empty | max pool, join links (max.ru/joincall/&#x200b;*); else `OLCRTC_GATE_MAX_ROOMS` |
 | `-olcrtc.gate-vkteams-rooms` | empty | VK Teams pool, join links (calls.myteam.mail.ru/join/<hash>); else `OLCRTC_GATE_VKTEAMS_ROOMS`; carried, left out of the default walk until a pool exists |
 | `-olcrtc.gate-bitrix24-rooms` | empty | Bitrix24 pool, guest links (https://<portal>/video/<alias>); else `OLCRTC_GATE_BITRIX24_ROOMS`; carried, walked only when named |
-| `-olcrtc.gate-bitrix24-session` | empty | signed-in portal session, a `Cookie` header's value, the host pairs are minted with; else `OLCRTC_GATE_BITRIX24_SESSION`, which is the one to use |
 | `-olcrtc.gate-bitrix24-mint-to` | empty | `TestGateMintPair` alone: mint one pair from the first Bitrix24 room into this file (mode 0600); a relative path is taken from the module root |
 | `-olcrtc.gate-wbstream-rooms` | empty | WB Stream pool; else `OLCRTC_GATE_WBSTREAM_ROOMS` |
 | `-olcrtc.gate-jitsi-hosts` | empty | Jitsi hosts used instead of the instance list; else `OLCRTC_GATE_JITSI_HOSTS` |
@@ -82,7 +81,7 @@ The environment:
 | `OLCRTC_GATE_MAX_ROOMS` | max pool, when its flag is empty |
 | `OLCRTC_GATE_VKTEAMS_ROOMS` | VK Teams pool, when its flag is empty |
 | `OLCRTC_GATE_BITRIX24_ROOMS` | Bitrix24 pool, when its flag is empty |
-| `OLCRTC_GATE_BITRIX24_SESSION` | the portal session, when its flag is empty |
+| `OLCRTC_GATE_BITRIX24_SESSION` | signed-in portal session, a `Cookie` header's value, the host pairs are minted with; it has no flag, a flag would show in the process list |
 | `OLCRTC_GATE_MAX_KEYS` | the max pair's two calls session keys, comma-separated, the server's first; the two engine sides are two identities, or the SFU's same-uid dedup tears the pair apart |
 | `OLCRTC_GATE_WBSTREAM_ROOMS` | WB Stream pool, when its flag is empty |
 | `OLCRTC_GATE_WBSTREAM_TOKEN` | WB Stream account token of the local server; it has no flag |
