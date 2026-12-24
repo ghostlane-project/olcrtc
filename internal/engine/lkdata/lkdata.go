@@ -93,8 +93,9 @@ type Config struct {
 	// PeerName is the peer id the upper layer sees for a key. Nil means the
 	// key itself.
 	PeerName func(key string) string
-	// OnDepart is called once with each key that departs.
-	OnDepart func(key string)
+	// OnDepart is called once with each key that departs, OnArrive with each
+	// that enters the roster.
+	OnDepart, OnArrive func(key string)
 
 	OnData, OnDatagram         func([]byte)
 	OnPeerData, OnPeerDatagram func(peerID string, data []byte)

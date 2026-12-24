@@ -266,3 +266,17 @@ func TestASidFirstHeardInAPacketRetiresTheOldOne(t *testing.T) {
 		t.Fatalf("a send to the old sid = %v", err)
 	}
 }
+
+// ai-generated: this test. The roster and a packet can each be the first to
+// name a member; either way it arrives once.
+func TestANewcomerArrivesOnce(t *testing.T) {
+	var arrived []string
+	r := newRig(t, Config{Prefix: "bitrix24", BySID: true, OnArrive: func(key string) { arrived = append(arrived, key) }})
+	r.plane.ApplyParticipants(active("PA_7700771", "7700771"))
+	r.plane.ApplyParticipants(active("PA_7700771", "7700771"))
+	r.receive(t, "PA_7700772", "7700772", "", []byte("in"))
+	r.plane.ApplyParticipants(active("PA_7700772", "7700772"))
+	if !slices.Equal(arrived, []string{"PA_7700771", "PA_7700772"}) {
+		t.Fatalf("arrived %v", arrived)
+	}
+}

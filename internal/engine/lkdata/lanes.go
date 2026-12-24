@@ -39,10 +39,10 @@ func (l *Lanes) Init(cfg Config, current func() *Plane, closed func() bool) {
 }
 
 // NewPlane is a plane that follows the lanes' Config: how members are keyed
-// and who is told of departures.
+// and who is told of departures and arrivals.
 func (l *Lanes) NewPlane() *Plane {
 	p := NewPlane(l.cfg.Timing)
-	p.bySID, p.onDepart = l.cfg.BySID, l.cfg.OnDepart
+	p.bySID, p.onDepart, p.onArrive = l.cfg.BySID, l.cfg.OnDepart, l.cfg.OnArrive
 	return p
 }
 

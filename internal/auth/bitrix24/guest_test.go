@@ -78,7 +78,7 @@ func TestAStalledPageIsAskedAgainOnANewConnection(t *testing.T) {
 	}
 }
 
-func TestAPageThatStallsThreeTimesIsGivenUp(t *testing.T) {
+func TestAPageThatAlwaysStallsIsGivenUp(t *testing.T) {
 	t.Parallel()
 	stalled := pageAnswer()
 	stalled.stall = true
@@ -87,7 +87,7 @@ func TestAPageThatStallsThreeTimesIsGivenUp(t *testing.T) {
 	p.stall = 200 * time.Millisecond
 	_, err := issue(t, p, fakeRoomID)
 	checkClass(t, err, "unreachable")
-	counts(t, f, 3, 0, 0, 0)
+	counts(t, f, pageTries, 0, 0, 0)
 }
 
 func TestASlowPageThatKeepsComingIsNotAStall(t *testing.T) {

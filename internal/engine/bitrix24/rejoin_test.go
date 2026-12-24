@@ -4,6 +4,7 @@ package bitrix24
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -237,5 +238,53 @@ func TestABadSignalSaysWhatWasBad(t *testing.T) {
 		SDP: &webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: "not a description"}})
 	if !strings.Contains(out.String(), "bitrix24: bad signal: ") {
 		t.Fatalf("no cause in the log:\n%s", out.String())
+	}
+}
+
+// A host that comes back after the guest stopped saying hello is met at once,
+// and not at the client's next try half a minute later. Found live.
+func TestAGuestAsksAgainWhenSomebodyComes(t *testing.T) {
+	t.Parallel()
+	f := newFakeSFU(t)
+	e, clock := clocked(t, f, guest(0))
+	var asked atomic.Int32
+	e.SetReconnectCallback(func() { asked.Add(1) })
+	comes := func(want int32, why string) {
+		t.Helper()
+		before := e.cur.Load().plane.RemoteIdentities()
+		f.participantBack(hostIdentity)
+		eventually(t, "newcomer", func() bool {
+			return !slices.Equal(before, e.cur.Load().plane.RemoteIdentities())
+		})
+		time.Sleep(50 * time.Millisecond) // the word of it follows the roster
+		if n := asked.Load(); n != want {
+			t.Fatalf("%s: asked %d times, want %d", why, n, want)
+		}
+	}
+	comes(0, "while the first hello still runs")
+	clock.advance(helloRun)
+	comes(1, "after it")
+	comes(1, "while the second hello runs")
+	clock.advance(helloRun)
+	if err := e.ConfirmPeer(peerName(e.room)(e.cur.Load().plane.RemoteIdentities()[0])); err != nil {
+		t.Fatal(err)
+	}
+	f.participantBack(guest(1))
+	eventually(t, "second guest", func() bool { return len(e.cur.Load().plane.RemoteIdentities()) == 2 })
+	time.Sleep(50 * time.Millisecond)
+	if n := asked.Load(); n != 1 {
+		t.Fatalf("asked %d times with a host confirmed", n)
+	}
+}
+
+//nolint:paralleltest // takes the process log
+func TestTheSameFailureIsAWarningOnce(t *testing.T) {
+	out := captureLog(t)
+	e := newEnd(t, newFakeSFU(t), hostIdentity, "a")
+	for _, text := range []string{"dial refused", "dial refused", "dial timed out"} {
+		e.sayFailed(errors.New(text)) // no class names it
+	}
+	if n := strings.Count(out.String(), "rejoin failed"); n != 2 {
+		t.Fatalf("%d warnings:\n%s", n, out.String())
 	}
 }

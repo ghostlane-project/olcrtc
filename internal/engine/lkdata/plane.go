@@ -18,10 +18,10 @@ import (
 type Plane struct {
 	done chan struct{}
 
-	// bySID and onDepart come from the Config of the lanes that made the
-	// plane.
-	bySID    bool
-	onDepart func(key string)
+	// bySID, onDepart and onArrive come from the Config of the lanes that
+	// made the plane.
+	bySID              bool
+	onDepart, onArrive func(key string)
 
 	// local is this participant's own key.
 	local atomic.Pointer[string]
@@ -162,7 +162,7 @@ func (p *Plane) RemoteIdentities() []string {
 // the service may never report it gone.
 func (p *Plane) ApplyParticipants(list []Participant) {
 	local := p.Local()
-	var gone, departed []string
+	var gone, departed, arrived []string
 	p.peersMu.Lock()
 	for _, peer := range list {
 		key, value := peer.Identity, peer.SID
@@ -184,10 +184,14 @@ func (p *Plane) ApplyParticipants(list []Participant) {
 		}
 		old := p.supersedeLocked(key, value)
 		gone, departed = append(gone, old...), append(departed, old...)
+		if _, known := p.peers[key]; !known {
+			arrived = append(arrived, key)
+		}
 		p.peers[key] = value
 	}
 	p.peersMu.Unlock()
 	p.afterDeparture(gone, departed)
+	p.afterArrival(arrived)
 }
 
 // supersedeLocked departs every other sid the roster holds under identity,
@@ -219,6 +223,16 @@ func (p *Plane) afterDeparture(gone, departed []string) {
 	}
 	for _, key := range departed {
 		p.onDepart(key)
+	}
+}
+
+// afterArrival tells the engine of those the roster has just gained.
+func (p *Plane) afterArrival(arrived []string) {
+	if p.onArrive == nil {
+		return
+	}
+	for _, key := range arrived {
+		p.onArrive(key)
 	}
 }
 
@@ -267,13 +281,17 @@ func (p *Plane) note(key, value string) {
 	if known || gone {
 		return
 	}
-	old := p.add(key, value)
+	old, added := p.add(key, value)
 	p.afterDeparture(old, old)
+	if added {
+		p.afterArrival([]string{key})
+	}
 }
 
 // add enters key into the roster unless it is there or has left, and returns
-// the sids of the same identity it retired, as ApplyParticipants does.
-func (p *Plane) add(key, value string) []string {
+// the sids of the same identity it retired, as ApplyParticipants does, and
+// whether it entered key.
+func (p *Plane) add(key, value string) ([]string, bool) {
 	p.peersMu.Lock()
 	defer p.peersMu.Unlock()
 	// Between the two locks the roster may have learned this key, with what
@@ -282,14 +300,14 @@ func (p *Plane) add(key, value string) []string {
 	_, known := p.peers[key]
 	_, gone := p.left[key]
 	if known || gone {
-		return nil
+		return nil, false
 	}
 	var old []string
 	if value != "" {
 		old = p.supersedeLocked(key, value)
 	}
 	p.peers[key] = value
-	return old
+	return old, true
 }
 
 // InRoom reports whether the roster names identity. Every payload a confirmed

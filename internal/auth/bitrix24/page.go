@@ -15,18 +15,20 @@ const (
 	// pageStall is the quiet a page read is given up after, pageTries how
 	// often it is asked and pageLimit what all of them may take.
 	pageStall = 4 * time.Second
-	pageTries = 3
+	pageTries = 6
 	pageLimit = 30 * time.Second
 )
 
 var errStalled = errors.New("no bytes arrived")
 
 // LoadPage loads a conference page and returns its status and body. The page
-// is large, and from some networks some of the portal's addresses stop
-// sending part of the way (measured 12-24): a read that goes quiet for stall
-// is given up and asked again on a new connection, which normally reaches
-// another address. A slow page that keeps coming is read to its end. A stall
-// of 0 is the usual one; request builds the request of one try.
+// is large, and from networks abroad 7 of the portal's 25 addresses send
+// 16 KiB of it and then nothing, the same ones every time (measured 12-24
+// from two networks): a read that goes quiet for stall is given up and asked
+// again on a new connection, which reaches another address as the name's
+// answer rotates. Six tries miss once in about two thousand loads. A slow
+// page that keeps coming is read to its end. A stall of 0 is the usual one;
+// request builds the request of one try.
 func LoadPage(
 	ctx context.Context, client *http.Client, stall time.Duration,
 	request func(ctx context.Context) (*http.Request, error),

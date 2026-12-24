@@ -104,10 +104,13 @@ type Session struct {
 	pace pace
 	// replaced is set when the server replaced this end's live attempt.
 	replaced atomic.Bool
+	// asked is when the client was last told to say hello, in Unix
+	// nanoseconds: at a join, or at a newcomer long after one.
+	asked atomic.Int64
 	// The reconnecting goroutine alone touches these: how many answers in a
 	// row said the conference is gone, and the class of the last failure.
 	gone      int
-	lastClass error
+	lastClass string
 
 	// ending is the attempts whose peer connections may still be closing,
 	// guarded by lifecycleMu.
@@ -171,7 +174,7 @@ func New(_ context.Context, cfg engine.Config) (engine.Session, error) {
 		PeerName:            peerName(s.room),
 		OnData:              cfg.OnData, OnDatagram: cfg.OnDatagram,
 		OnPeerData: cfg.OnPeerData, OnPeerDatagram: cfg.OnPeerDatagram,
-		OnDepart: s.onDepart,
+		OnDepart: s.onDepart, OnArrive: s.onArrive,
 	}, s.plane, s.closed.Load)
 	s.Configure(engine.ReconnectorConfig{
 		// The pace counts the failures and ends the session, and reconnect
@@ -461,8 +464,8 @@ func (s *Session) reconnect(ctx context.Context) error {
 	if c != nil && s.role == authbx.RoleGuest && errors.Is(c.failure(), errHostLeft) {
 		short = false
 	}
-	if c = s.cur.Swap(nil); c != nil {
-		s.retire(c)
+	if c != nil {
+		s.abandon(c) // retired while a Close still finds it, so that it waits
 	}
 	if replaced := s.replaced.Swap(false); replaced || short {
 		if err := s.backOff(ctx); err != nil {
@@ -472,7 +475,7 @@ func (s *Session) reconnect(ctx context.Context) error {
 	if err := s.join(ctx, true); err != nil {
 		return s.failed(ctx, err)
 	}
-	s.gone, s.lastClass = 0, nil
+	s.gone, s.lastClass = 0, ""
 	s.NotifyReconnect()
 	return nil
 }
@@ -520,13 +523,13 @@ func (s *Session) sayFailed(err error) {
 	if s.closed.Load() {
 		return
 	}
-	class := err
+	class := err.Error()
 	for _, known := range failureClasses {
 		if errors.Is(err, known) {
-			class = known
+			class = known.Error()
 		}
 	}
-	if s.lastClass != nil && errors.Is(class, s.lastClass) {
+	if class == s.lastClass {
 		logger.Debugf("bitrix24: rejoin failed: %v", err)
 		return
 	}

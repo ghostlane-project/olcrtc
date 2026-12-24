@@ -30,6 +30,10 @@ const (
 	silencePong = "pong"
 
 	defaultSilence = 30 * time.Second
+	// helloRun is how long after a join a newcomer is left to the hello the
+	// client still repeats: the most of its 15 s, with time for an answer.
+	helloRun = 10 * time.Second
+
 	// reasonReplaced is the server's word that somebody else joined with this
 	// end's own credentials.
 	reasonReplaced = "SIGNALING_SESSION_REPLACED"
@@ -69,6 +73,23 @@ func (s *Session) onDepart(sid string) {
 	s.lost(c, lostHost, errHostLeft)
 }
 
+// onArrive is the roster's word of a newcomer. A guest that found no host in
+// the call says hello for 15 s; after that its client would next try in half
+// a minute or more. The newcomer may be the host, so the hello starts again
+// now, unless one is still running that reaches the newcomer by itself.
+func (s *Session) onArrive(string) {
+	c := s.cur.Load()
+	if s.role != authbx.RoleGuest || c == nil || !c.joined() || c.plane.Confirmed() != "" {
+		return
+	}
+	asked, now := s.asked.Load(), s.now().UnixNano()
+	if now-asked < int64(helloRun) || !s.asked.CompareAndSwap(asked, now) {
+		return
+	}
+	logger.Infof("bitrix24: somebody came: asking for the host again")
+	s.NotifyReconnect()
+}
+
 // watchSilence ends an attempt whose server has stopped talking.
 func (s *Session) watchSilence(c *call, sig *signal, timeout time.Duration) {
 	if silenceRule != silencePong {
@@ -98,6 +119,7 @@ func (s *Session) join(ctx context.Context, refresh bool) error {
 	if err := s.tryJoin(ctx, refresh); err != nil {
 		return err
 	}
+	s.asked.Store(s.now().UnixNano())
 	s.pace.joined()
 	return nil
 }
