@@ -29,6 +29,7 @@ func gateVocabulary(t *testing.T, root string) []string {
 		}
 	})
 	names = append(names, envLink, envTelemostRooms, envWBStreamRooms, envJitsiHosts, EnvWBStreamToken, EnvMaxKeys,
+		envBitrix24Rooms, envBitrix24Session,
 		envEngineCommit, envEngineRef, envAppVersion, envRunNumber, envRunnerOS, envImageOS, telemostJoinPrefix)
 	names = append(names, localProviders()...) // ai-generated: every provider a default run walks
 	ci, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "ci.yml"))

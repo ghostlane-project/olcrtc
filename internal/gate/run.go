@@ -187,7 +187,8 @@ func openPair(ctx context.Context, o Options, pair Pair, dir string) (Endpoint, 
 // token or the pair never will.
 func retryable(err error) bool {
 	return !errors.Is(err, ErrNoWBStreamToken) && !errors.Is(err, ErrNoMaxKeys) &&
-		!errors.Is(err, ErrPoolRoom) && !errors.Is(err, ErrPairNotCarried)
+		!errors.Is(err, ErrPoolRoom) && !errors.Is(err, ErrPairNotCarried) &&
+		!errors.Is(err, ErrGateBitrix24Session)
 }
 
 // providerRefused says whether a client failed on its provider's refusal (auth,

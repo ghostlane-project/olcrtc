@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -120,7 +121,8 @@ const (
 
 // localProviders is the providers a default run walks, in order
 // (-olcrtc.gate-providers). It is every provider the local target carries
-// but five, whose cells can only fail today. WB Stream closed its beta to
+// but five, whose cells can only fail today, and Bitrix24, which needs a
+// signed-in portal session and is walked only when named. WB Stream closed its beta to
 // its own staff on 2026-10-10 and answers every join of ours 401. Telemost's
 // relay has cut every published track to a trickle since about 2026-10-01
 // (#58), and the platform stopped handing out its lines on 2026-10-18. The
@@ -175,6 +177,10 @@ func transportsOf(provider string) []string {
 		// Kontur Talk is a stock Jitsi behind a guest-session API: the
 		// bridge's data channel is the lane, as for Jitsi itself.
 		return []string{transportData}
+	case providerBitrix24:
+		// The call's media server is a LiveKit; the engine's lane is its data
+		// channel.
+		return []string{transportData}
 	case providerMAX:
 		// The measured lane: the P2P pair's datagram datachannel carried
 		// 2.7-5.7 Mbit/s up and 777 kbit/s down through the room's SFU
@@ -204,6 +210,13 @@ type LocalOptions struct {
 	// (calls.myteam.mail.ru/join/<hash> or the web client's call_id form).
 	// ai-generated: the field (vkteams carrier).
 	VkTeamsRooms []string
+	// Bitrix24Rooms is the pool of Bitrix24 guest links
+	// (https://<portal>/video/<alias>).
+	// ai-generated: this field and the next.
+	Bitrix24Rooms []string
+	// Bitrix24Session is a signed-in portal session, a Cookie header's value,
+	// that each server's host pair is minted with.
+	Bitrix24Session string
 	// WBStreamToken is the WB account token the server joins with; the
 	// client stays a guest, as the app is. From EnvWBStreamToken.
 	WBStreamToken string
@@ -233,6 +246,11 @@ type LocalTarget struct {
 	// swap it).
 	saluteJazzRoom func(ctx context.Context) (string, error)
 	linkWait       time.Duration
+	// portalClient asks a Bitrix24 portal for pairs (tests swap it).
+	portalClient *http.Client
+
+	mintedMu sync.Mutex
+	minted   []string // the tokens of every pair minted
 
 	buildMu sync.Mutex
 	binary  string
@@ -261,7 +279,8 @@ func NewLocalTarget(opts LocalOptions) (*LocalTarget, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &LocalTarget{opts: opts, pairs: pairs, probe: ProbeHTTPS, saluteJazzRoom: SaluteJazzRoom, linkWait: linkBudget}
+	t := &LocalTarget{opts: opts, pairs: pairs, probe: ProbeHTTPS, saluteJazzRoom: SaluteJazzRoom, linkWait: linkBudget,
+		portalClient: mintClient()}
 	if slices.Contains(opts.Providers, providerJitsi) {
 		if t.jitsiHosts, err = JitsiHosts(opts.Instances, opts.JitsiHosts); err != nil {
 			return nil, err
@@ -376,12 +395,23 @@ func (t *LocalTarget) Open(ctx context.Context, p Pair, dir string, opt OpenOpti
 	if err != nil {
 		return Endpoint{}, nil, err
 	}
+	// ai-generated: a Bitrix24 server is handed a pair minted before it
+	// starts, in a directory of the run that stop removes.
+	if p.Provider == providerBitrix24 {
+		if ep.PairFile, err = t.pairFile(ctx, ep.Room); err != nil {
+			return Endpoint{}, nil, err
+		}
+	}
 	secrets := t.secrets(ep)
 	srv, err := startServer(ctx, binary, t.opts.WorkDir, RenderServerConfig(ep, t.token(p.Provider)), opt)
 	if err != nil {
+		removePairFile(ep.PairFile)
 		return Endpoint{}, nil, err
 	}
-	stop := func() { srv.stop(filepath.Join(dir, serverLogName), secrets) }
+	stop := func() {
+		srv.stop(filepath.Join(dir, serverLogName), t.secrets(ep))
+		removePairFile(ep.PairFile)
+	}
 	ep.ServerLog = srv.log // ai-generated: this line (olcrtc#26)
 	if err := waitForLine(srv.log, linkedLine, t.linkWait, srv.exited); err != nil {
 		tail := clip(Scrub(lastLine(srv.log), secrets...))
@@ -393,6 +423,30 @@ func (t *LocalTarget) Open(ctx context.Context, p Pair, dir string, opt OpenOpti
 	}
 	ep.ServerJoined = serverJoined(srv.log) // ai-generated: this line (the streaming reader)
 	return ep, stop, nil
+}
+
+// pairFile mints a pair for the room into a fresh private directory and
+// returns the file's path.
+//
+// ai-generated: this function and removePairFile.
+func (t *LocalTarget) pairFile(ctx context.Context, room string) (string, error) {
+	dir, err := os.MkdirTemp(t.opts.WorkDir, "pair-")
+	if err != nil {
+		return "", fmt.Errorf("pair directory: %w", err)
+	}
+	path := filepath.Join(dir, "pair.json")
+	if err := t.mintInto(ctx, room, path); err != nil {
+		removePairFile(path)
+		return "", err
+	}
+	return path, nil
+}
+
+// removePairFile removes the pair file's private directory; none for "".
+func removePairFile(path string) {
+	if path != "" {
+		_ = os.RemoveAll(filepath.Dir(path))
+	}
 }
 
 // endpoint is a fresh room, key and channel for the pair.
@@ -458,7 +512,8 @@ func (t *LocalTarget) room(ctx context.Context, provider string) (string, error)
 // linkPool is the pool of a provider whose entries are join links its auth
 // provider reads as they are: vk.ru/vk.com /call/join/<id>,
 // my.mts-link.ru/j/<owner>/<event>, dion.vc/event/<slug>, max.ru/joincall/<hash>,
-// <space>.ktalk.ru/<room>, calls.myteam.mail.ru/join/<hash>.
+// <space>.ktalk.ru/<room>, calls.myteam.mail.ru/join/<hash>,
+// <portal>/video/<alias>.
 func (t *LocalTarget) linkPool(provider string) ([]string, bool) {
 	switch provider {
 	case providerVKCalls:
@@ -473,6 +528,8 @@ func (t *LocalTarget) linkPool(provider string) ([]string, bool) {
 		return t.opts.MaxRooms, true
 	case providerVkTeams: // ai-generated: the case (vkteams carrier)
 		return t.opts.VkTeamsRooms, true
+	case providerBitrix24:
+		return t.opts.Bitrix24Rooms, true
 	default:
 		return nil, false
 	}
@@ -517,11 +574,14 @@ func (t *LocalTarget) clientToken(provider string) string {
 }
 
 // secrets is what a server's log and errors lose before they leave: the
-// endpoint's, the WB token and the Jitsi hosts of an override, which come
+// endpoint's, the WB token, the Bitrix24 session and the tokens minted with
+// it, and the Jitsi hosts of an override, which come
 // from a secret too, in every form a log writes them (see hostForms).
 func (t *LocalTarget) secrets(ep Endpoint) []string {
 	out := append(ep.Secrets(), t.opts.WBStreamToken)
 	out = append(out, t.opts.MaxKeys...)
+	out = append(out, sessionSecrets(t.opts.Bitrix24Session)...)
+	out = append(out, t.mintedTokens()...)
 	if len(jitsiHostList(t.opts.JitsiHosts)) > 0 {
 		out = append(out, hostForms(t.jitsiHosts)...) // ai-generated: bare and lowercased too
 	}
@@ -534,7 +594,7 @@ func (t *LocalTarget) secrets(ep Endpoint) []string {
 // so a client's UDP ASSOCIATE reaches the exit.
 func RenderServerConfig(ep Endpoint, token string) string {
 	lines := []string{
-		"mode: srv", authLine(ep.Provider, token), roomLine(ep),
+		"mode: srv", authLine(ep.Provider, token, ep.PairFile), roomLine(ep),
 		"crypto: { key: " + strconv.Quote(ep.Key) + " }",
 		"net: { transport: " + ep.Transport + ", dns: " + strconv.Quote(ep.DNS) + " }",
 		"udp: { enabled: true }",
@@ -600,12 +660,16 @@ func freeLoopbackPort(ctx context.Context) (int, error) {
 	return addr.Port, nil
 }
 
-// authLine is the YAML's auth line; token is empty for none.
-func authLine(provider, token string) string {
-	if token == "" {
-		return "auth: { provider: " + provider + " }"
+// authLine is the YAML's auth line; token and pairFile are empty for none.
+func authLine(provider, token, pairFile string) string {
+	line := "auth: { provider: " + provider
+	if token != "" {
+		line += ", token: " + strconv.Quote(token)
 	}
-	return "auth: { provider: " + provider + ", token: " + strconv.Quote(token) + " }"
+	if pairFile != "" {
+		line += ", pair_file: " + strconv.Quote(pairFile)
+	}
+	return line + " }"
 }
 
 // roomLine is the YAML's room line: the room, and the channel when the
@@ -622,7 +686,7 @@ func roomLine(ep Endpoint) string {
 // listener on loopback at socksPort. S8's relay client runs from it.
 func RenderClientConfig(ep Endpoint, socksPort int) string {
 	lines := []string{
-		"mode: cnc", authLine(ep.Provider, ep.ClientToken), roomLine(ep),
+		"mode: cnc", authLine(ep.Provider, ep.ClientToken, ""), roomLine(ep),
 		"crypto: { key: " + strconv.Quote(ep.Key) + " }",
 		"net: { transport: " + ep.Transport + ", dns: " + strconv.Quote(ep.DNS) + " }",
 		"socks: { host: 127.0.0.1, port: " + strconv.Itoa(socksPort) + " }",

@@ -248,6 +248,9 @@ jobs:
     # comma-separated) and GATE_MTSLINK_ROOMS (a pool of event join links) and GATE_DION_ROOMS (a
     # pool of DION join links) and GATE_KTALK_ROOMS (a pool of Kontur Talk room
     # links) are required; GATE_JITSI_HOSTS is optional, empty means the instance list.
+    # GATE_BITRIX24_ROOMS (a pool of Bitrix24 guest links) and GATE_BITRIX24_SESSION
+    # (a signed-in portal session, a Cookie header's value) are read only when
+    # bitrix24 is named, which it is not in the matrix.
     # Jitsi rooms (and SaluteJazz ones, when named) are made fresh per pair and need no secret.
     # GATE_WBSTREAM_ROOMS and GATE_WBSTREAM_TOKEN are read only when wbstream
     # is named: the service closed its beta to its own staff on 2026-10-10
@@ -327,6 +330,8 @@ jobs:
           GATE_KTALK_ROOMS: ${{ secrets.GATE_KTALK_ROOMS }}
           GATE_MAX_ROOMS: ${{ secrets.GATE_MAX_ROOMS }}
           GATE_MAX_KEYS: ${{ secrets.GATE_MAX_KEYS }}
+          GATE_BITRIX24_ROOMS: ${{ secrets.GATE_BITRIX24_ROOMS }}
+          GATE_BITRIX24_SESSION: ${{ secrets.GATE_BITRIX24_SESSION }}
         run: |
           # Every value is masked before any step could print it. Split on
           # line breaks too: a line of a value the mask missed would print.
@@ -384,6 +389,27 @@ jobs:
             mask "$(sed -E 's|^[A-Za-z]+://||; s|[?#].*||; s|/+$||; s|.*/||' <<<"$e")"
           done < <(entries "$GATE_MAX_ROOMS")
           while IFS= read -r e; do mask "$e"; done < <(entries "$GATE_MAX_KEYS")
+          # A Bitrix24 entry is https://<portal>/video/<alias>: the entry, the
+          # portal's host and its first label, each as given and lower-cased,
+          # and the alias, which is case-sensitive, as given and lower-cased.
+          while IFS= read -r e; do
+            mask "$e"
+            host="$(sed -E 's|^[A-Za-z]+://||; s|[/?#].*||' <<<"$e")"
+            alias="$(sed -E 's|^[A-Za-z]+://||; s|[?#].*||; s|/+$||; s|.*/||' <<<"$e")"
+            label="${host%%.*}"
+            for v in "$host" "$(lower "$host")" "$label" "$(lower "$label")" "$alias" "$(lower "$alias")"; do
+              if [ "${#v}" -ge 3 ]; then mask "$v"; fi
+            done
+          done < <(entries "$GATE_BITRIX24_ROOMS")
+          # The session whole (a comma may be part of it, so it is not split as
+          # a pool is) and each cookie value long enough not to blot ordinary text.
+          while IFS= read -r e; do
+            mask "$e"
+          done < <(printf '%s\n' "$GATE_BITRIX24_SESSION" | tr '\r' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; /^$/d')
+          while IFS= read -r v; do
+            if [ "${#v}" -ge 8 ]; then mask "$v"; fi
+          done < <(printf '%s\n' "$GATE_BITRIX24_SESSION" | tr ';\r' '\n\n' |
+            sed -E '/=/!d; s/^[^=]*=[[:space:]]*//; s/[[:space:]]+$//')
 
           # A missing required secret is named here, and every cell that needs
           # it fails in the report with the same reason, so the job still fails:
@@ -424,6 +450,8 @@ jobs:
           OLCRTC_GATE_KTALK_ROOMS: ${{ secrets.GATE_KTALK_ROOMS }}
           OLCRTC_GATE_MAX_ROOMS: ${{ secrets.GATE_MAX_ROOMS }}
           OLCRTC_GATE_MAX_KEYS: ${{ secrets.GATE_MAX_KEYS }}
+          OLCRTC_GATE_BITRIX24_ROOMS: ${{ secrets.GATE_BITRIX24_ROOMS }}
+          OLCRTC_GATE_BITRIX24_SESSION: ${{ secrets.GATE_BITRIX24_SESSION }}
         run: |
           go test -count=1 -timeout 25m ./internal/gate -run '^TestGate$' -v \
             -olcrtc.gate -olcrtc.gate-target=local -olcrtc.gate-dir=gate-artifacts/cli \
@@ -447,6 +475,8 @@ jobs:
           OLCRTC_GATE_KTALK_ROOMS: ${{ secrets.GATE_KTALK_ROOMS }}
           OLCRTC_GATE_MAX_ROOMS: ${{ secrets.GATE_MAX_ROOMS }}
           OLCRTC_GATE_MAX_KEYS: ${{ secrets.GATE_MAX_KEYS }}
+          OLCRTC_GATE_BITRIX24_ROOMS: ${{ secrets.GATE_BITRIX24_ROOMS }}
+          OLCRTC_GATE_BITRIX24_SESSION: ${{ secrets.GATE_BITRIX24_SESSION }}
         run: |
           go test -count=1 -tags olcrtc_lean -timeout 60m ./internal/gate -run '^TestGate$' -v \
             -olcrtc.gate -olcrtc.gate-target=local -olcrtc.gate-dir=gate-artifacts/mobile \
@@ -471,6 +501,8 @@ jobs:
           OLCRTC_GATE_KTALK_ROOMS: ${{ secrets.GATE_KTALK_ROOMS }}
           OLCRTC_GATE_MAX_ROOMS: ${{ secrets.GATE_MAX_ROOMS }}
           OLCRTC_GATE_MAX_KEYS: ${{ secrets.GATE_MAX_KEYS }}
+          OLCRTC_GATE_BITRIX24_ROOMS: ${{ secrets.GATE_BITRIX24_ROOMS }}
+          OLCRTC_GATE_BITRIX24_SESSION: ${{ secrets.GATE_BITRIX24_SESSION }}
         run: |
           go test -count=1 -timeout 15m ./internal/gate -run '^TestGate$' -v \
             -olcrtc.gate -olcrtc.gate-target=local -olcrtc.gate-dir=gate-artifacts/cli-dtls \

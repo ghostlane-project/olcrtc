@@ -47,6 +47,10 @@ type Endpoint struct {
 	// pair runs two identities: the server joins with its own token, the
 	// client with this one); empty when the client is a guest.
 	ClientToken string
+	// PairFile is the server's pair source, a file of the run holding a
+	// Bitrix24 host's tokens; empty for every other provider.
+	// ai-generated: this field.
+	PairFile string
 	// ServerLog is the raw log of the server behind this endpoint, for a
 	// target that runs one; empty for the link target, whose server is a
 	// fleet node. A failed cell is read for what the relay did to it (see
