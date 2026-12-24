@@ -6,13 +6,13 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/pion/webrtc/v4"
 
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
 	"github.com/openlibrecommunity/olcrtc/internal/logger"
-	"github.com/openlibrecommunity/olcrtc/internal/testhooks"
 )
 
 const siteOther = "other"
@@ -22,15 +22,30 @@ var siteShape = regexp.MustCompile(`(?:^|-)([a-z]{2}\d{2})-\d{3}(?:-|$)`)
 // iceConfig is the peer connections' configuration on the servers the join
 // advertised.
 func iceConfig(servers []webrtc.ICEServer) webrtc.Configuration {
-	config := webrtc.Configuration{
-		ICEServers:   engine.NormaliseICEServers(servers),
+	return webrtc.Configuration{
+		ICEServers:   withoutTURNS(engine.NormaliseICEServers(servers)),
 		SDPSemantics: webrtc.SDPSemanticsUnifiedPlan,
 	}
-	if testhooks.ICERelayTURNS443() {
-		config.ICEServers = engine.TURNSOn443Only(config.ICEServers)
-		config.ICETransportPolicy = webrtc.ICETransportPolicyRelay
+}
+
+// withoutTURNS takes the turns: URLs out, and a server left with none. The
+// service names <host>:443 as TURN over TLS, but all five hosts asked from two
+// networks on 12-24 answered a TURN Allocate there with HTTP 400: a web
+// server, no relay. Each join spent seven seconds on some 25 connections that
+// ended in "all retransmissions failed", and held the close of the peer
+// connections meanwhile.
+func withoutTURNS(servers []webrtc.ICEServer) []webrtc.ICEServer {
+	out := make([]webrtc.ICEServer, 0, len(servers))
+	for _, server := range servers {
+		server.URLs = slices.DeleteFunc(slices.Clone(server.URLs), func(u string) bool {
+			scheme, _, _ := strings.Cut(u, ":")
+			return strings.EqualFold(scheme, "turns")
+		})
+		if len(server.URLs) > 0 {
+			out = append(out, server)
+		}
 	}
-	return config
+	return out
 }
 
 // iceHost is the host of a stun or turn URL, "" when it has none.

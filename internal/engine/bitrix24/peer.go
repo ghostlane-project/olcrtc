@@ -22,6 +22,10 @@ const (
 	haveReliable
 	haveLossy
 	haveAll = haveSubscriber | havePublisher | haveReliable | haveLossy
+
+	// maxQueuedCandidates bounds the candidates held for a description that
+	// has not come.
+	maxQueuedCandidates = 64
 )
 
 // call is one attempt at the media room: its socket, its two peer connections
@@ -37,10 +41,18 @@ type call struct {
 	subUp, pubUp atomic.Bool
 	pairLogged   atomic.Bool
 
-	// The reader goroutine alone touches these: the ICE servers of the join
-	// and the remote candidates that arrived before their description.
+	// The reader goroutine alone touches these: whether a join was taken, its
+	// ICE servers, and the remote candidates that arrived before their
+	// description.
+	hasJoin bool
 	servers []webrtc.ICEServer
 	waiting map[string][]webrtc.ICECandidateInit
+	queued  int
+
+	// closePeer closes one peer connection; gone is closed once both are, or
+	// the wait for them is given up.
+	closePeer func(*webrtc.PeerConnection) error
+	gone      chan struct{}
 
 	// hiddenMu owns hidden, what no line of this attempt's pion may say. It
 	// is a lock of its own: pion logs from places that hold the call's.
@@ -64,7 +76,8 @@ func newCall(n uint64, mediaURL string, plane *lkdata.Plane) *call {
 	return &call{
 		n: n, mediaURL: mediaURL, plane: plane,
 		ready: make(chan struct{}), failed: make(chan struct{}),
-		waiting: make(map[string][]webrtc.ICECandidateInit),
+		waiting:   make(map[string][]webrtc.ICECandidateInit),
+		closePeer: (*webrtc.PeerConnection).Close, gone: make(chan struct{}),
 	}
 }
 
@@ -204,9 +217,10 @@ func (c *call) send(frame []byte) error {
 	return sig.send(frame)
 }
 
-// teardown ends the attempt: the plane, the socket with a normal close frame,
-// and both peer connections, without waiting out a stuck TURN deallocation.
-func (c *call) teardown() {
+// teardown ends the attempt: the plane and the socket, with a normal close
+// frame, at once, and both peer connections in the background. The channel is
+// closed when they are, or after pcCloseTimeout for a stuck TURN deallocation.
+func (c *call) teardown() <-chan struct{} {
 	c.once.Do(func() {
 		c.mu.Lock()
 		c.torn = true
@@ -221,16 +235,20 @@ func (c *call) teardown() {
 			defer close(done)
 			for _, pc := range pcs {
 				if pc != nil {
-					_ = pc.Close()
+					_ = c.closePeer(pc)
 				}
 			}
 		}()
-		select {
-		case <-done:
-		case <-time.After(pcCloseTimeout):
-			logger.Warnf("bitrix24: peer connection close timed out after %s", pcCloseTimeout)
-		}
+		go func() {
+			defer close(c.gone)
+			select {
+			case <-done:
+			case <-time.After(pcCloseTimeout):
+				logger.Warnf("bitrix24: peer connection close timed out after %s", pcCloseTimeout)
+			}
+		}()
 	})
+	return c.gone
 }
 
 // onFrame handles one server frame, on the socket's reader goroutine.
@@ -241,7 +259,9 @@ func (s *Session) onFrame(c *call, f serverFrame) {
 	var err error
 	switch f.Kind {
 	case frameJoin:
-		err = s.onJoin(c, f.Join)
+		if !c.hasJoin { // a second one would leave a peer connection behind
+			err = s.onJoin(c, f.Join)
+		}
 	case frameOffer:
 		err = s.onOffer(c, *f.SDP)
 	case frameAnswer:
@@ -255,6 +275,7 @@ func (s *Session) onFrame(c *call, f serverFrame) {
 	case framePong, frameUnknown:
 	}
 	if err != nil {
+		logger.Debugf("bitrix24: bad signal: %v", s.withhold(err))
 		s.lost(c, lostSignalling, err)
 	}
 }
@@ -264,6 +285,7 @@ func (s *Session) onJoin(c *call, j *joinInfo) error {
 	if j.SID == "" {
 		return errNoSID
 	}
+	c.hasJoin = true
 	c.servers = j.ICEServers
 	c.hideServers(j.ICEServers) // before the first peer connection that logs them
 	c.plane.SetLocal(j.SID)
@@ -407,13 +429,17 @@ func (c *call) addRemote(t *trickleInfo) {
 	}
 	pc := c.peerConnection(t.Target)
 	if pc == nil || pc.RemoteDescription() == nil {
-		c.waiting[t.Target] = append(c.waiting[t.Target], *t.Candidate)
+		if c.queued < maxQueuedCandidates {
+			c.queued++
+			c.waiting[t.Target] = append(c.waiting[t.Target], *t.Candidate)
+		}
 		return
 	}
 	addCandidate(pc, *t.Candidate)
 }
 
 func (c *call) drain(target string, pc *webrtc.PeerConnection) {
+	c.queued -= len(c.waiting[target])
 	for _, candidate := range c.waiting[target] {
 		addCandidate(pc, candidate)
 	}

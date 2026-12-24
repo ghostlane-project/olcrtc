@@ -97,10 +97,13 @@ func (p *Provider) hold(key pairKey, h heldPair) {
 	p.pairs[key] = h
 }
 
+// drop forgets the pair, not the time the platform asked to be left alone for.
 func (p *Provider) drop(key pairKey) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	delete(p.pairs, key)
+	if h, ok := p.pairs[key]; ok {
+		p.pairs[key] = heldPair{noAskBefore: h.noAskBefore}
+	}
 }
 
 // pair gives the pair to join with: a file's as it reads now, else the held one

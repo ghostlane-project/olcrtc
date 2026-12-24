@@ -68,6 +68,7 @@ func (f *flight) join(ctx context.Context, body lbBody, mustCreate bool) (lbAnsw
 	}
 	BrowserHeaders(req.Header, f.room.Origin(), false)
 	req.Header.Set("Content-Type", "text/plain;charset=UTF-8")
+	req.Header.Set("Sec-Fetch-Site", "cross-site") // the balancer is another site than the portal
 	got, err := send(f.client, req, stepBalancer)
 	if err != nil {
 		return lbAnswer{}, 0, err

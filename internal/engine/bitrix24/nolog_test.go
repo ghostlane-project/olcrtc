@@ -249,7 +249,15 @@ func connectFailure(set func(*fakeSFU, *end)) func(*testing.T) error {
 func failures() []failure {
 	return []failure{
 		{"page 404", issueFailure(auth.HostPair{}, func(s *service) { s.status["page"] = 404 })},
-		{"no host", issueFailure(auth.HostPair{}, func(s *service) { s.noCall = true })},
+		{"no host", func(t *testing.T) error {
+			t.Helper()
+			s := newService(t)
+			s.noCall = true
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			_, err := s.issue(ctx, authbx.NewWithClient(s.client), auth.HostPair{})
+			return err
+		}},
 		{"the balancer's 403", issueFailure(auth.HostPair{URL: pairURL},
 			func(s *service) { s.status["balancer"] = 403 })},
 		{"the coordinator's 503", issueFailure(auth.HostPair{URL: pairURL},

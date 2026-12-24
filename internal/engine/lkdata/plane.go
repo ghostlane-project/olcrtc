@@ -267,16 +267,29 @@ func (p *Plane) note(key, value string) {
 	if known || gone {
 		return
 	}
+	old := p.add(key, value)
+	p.afterDeparture(old, old)
+}
+
+// add enters key into the roster unless it is there or has left, and returns
+// the sids of the same identity it retired, as ApplyParticipants does.
+func (p *Plane) add(key, value string) []string {
 	p.peersMu.Lock()
 	defer p.peersMu.Unlock()
 	// Between the two locks the roster may have learned this key, with what
 	// an update carries, or lost it; the check is made again rather than
 	// overwriting the one or bringing back the other.
-	_, known = p.peers[key]
-	_, gone = p.left[key]
-	if !known && !gone {
-		p.peers[key] = value
+	_, known := p.peers[key]
+	_, gone := p.left[key]
+	if known || gone {
+		return nil
 	}
+	var old []string
+	if value != "" {
+		old = p.supersedeLocked(key, value)
+	}
+	p.peers[key] = value
+	return old
 }
 
 // InRoom reports whether the roster names identity. Every payload a confirmed
@@ -347,6 +360,13 @@ func (p *Plane) nameFor(key string, nameOf func(string) string) string {
 // keyOf is the key the peer id name stands for, among every key this attempt
 // has had in its roster.
 func (p *Plane) keyOf(name string, nameOf func(string) string) (string, bool) {
+	// Every send asks: a name already known takes the read lock only.
+	p.peersMu.RLock()
+	known, ok := p.names[name]
+	p.peersMu.RUnlock()
+	if ok {
+		return known, true
+	}
 	p.peersMu.Lock()
 	defer p.peersMu.Unlock()
 	if key, ok := p.names[name]; ok {

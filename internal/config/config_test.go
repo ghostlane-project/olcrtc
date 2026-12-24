@@ -843,3 +843,25 @@ func TestApplySettingsCarriesThePairSource(t *testing.T) {
 		t.Fatalf("inherited HostPair = %+v", kept.HostPair)
 	}
 }
+
+// ai-generated: this test. A relative auth.pair_file is the config file's
+// neighbour, as crypto.key_file is.
+func TestARelativePairFileIsTakenBesideTheConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "olcrtc.yaml")
+	body := "auth:\n  provider: bitrix24\n  pair_file: pair.json\n" +
+		"profiles:\n  - name: a\n    auth:\n      pair_file: sub/a.json\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := file.Auth.PairFile; got != filepath.Join(dir, "pair.json") {
+		t.Errorf("auth.pair_file = %q", got)
+	}
+	if got := file.Profiles[0].Auth.PairFile; got != filepath.Join(dir, "sub", "a.json") {
+		t.Errorf("profile's auth.pair_file = %q", got)
+	}
+}

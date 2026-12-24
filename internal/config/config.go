@@ -330,6 +330,7 @@ func loadExternalSecrets(configPath string, file *File) error {
 
 	file.Crypto = resolved
 	file.AccessLog = resolveBeside(configPath, file.AccessLog)
+	file.Auth.PairFile = resolveBeside(configPath, file.Auth.PairFile)
 
 	if file.Route, err = resolveRoute(configPath, file.Route); err != nil {
 		return err
@@ -342,6 +343,7 @@ func loadExternalSecrets(configPath string, file *File) error {
 		}
 
 		file.Profiles[i].Crypto = resolved
+		file.Profiles[i].Auth.PairFile = resolveBeside(configPath, file.Profiles[i].Auth.PairFile)
 
 		if file.Profiles[i].Route, err = resolveRoute(configPath, file.Profiles[i].Route); err != nil {
 			return fmt.Errorf("profiles[%d]: %w", i, err)

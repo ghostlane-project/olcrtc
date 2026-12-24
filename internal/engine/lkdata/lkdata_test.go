@@ -252,3 +252,17 @@ func TestThePrefixStartsEveryLine(t *testing.T) {
 		t.Fatalf("logged %q", line)
 	}
 }
+
+// ai-generated: this test. A packet can name a member's new sid before the
+// roster does; the old one is gone from then on.
+func TestASidFirstHeardInAPacketRetiresTheOldOne(t *testing.T) {
+	r := newRig(t, Config{Prefix: "bitrix24", BySID: true})
+	r.plane.ApplyParticipants(active("PA_7700771", "7700771"))
+	r.receive(t, "PA_7700771b", "7700771", "", []byte("in"))
+	if !slices.Equal(r.departed, []string{"PA_7700771"}) || r.plane.InRoom("PA_7700771") {
+		t.Fatalf("departed %v, roster %v", r.departed, r.plane.RemoteIdentities())
+	}
+	if err := r.lanes.SendTo("PA_7700771", []byte("x")); !errors.Is(err, errEnded) {
+		t.Fatalf("a send to the old sid = %v", err)
+	}
+}

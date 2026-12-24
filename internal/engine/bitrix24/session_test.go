@@ -49,6 +49,8 @@ type end struct {
 	mu sync.Mutex
 	// answer, when set, answers in place of the credentials.
 	answer func() (engine.Credentials, error)
+	// hang, when set, makes a refresh wait for its context.
+	hang chan struct{}
 }
 
 func creds(identity, tag, mediaURL string) engine.Credentials {
@@ -78,11 +80,16 @@ func newEnd(t *testing.T, f *fakeSFU, identity, tag string) *end {
 		URL: c.URL, Token: c.Token, Extra: c.Extra,
 		OnPeerData:     func(peer string, b []byte) { e.data <- got{peer, bytes.Clone(b)} },
 		OnPeerDatagram: func(peer string, b []byte) { e.datagrams <- got{peer, bytes.Clone(b)} },
-		Refresh: func(context.Context) (engine.Credentials, error) {
+		Refresh: func(ctx context.Context) (engine.Credentials, error) {
 			e.refreshes.Add(1)
 			e.mu.Lock()
-			fn := e.answer
+			fn, hang := e.answer, e.hang
 			e.mu.Unlock()
+			if hang != nil {
+				close(hang)
+				<-ctx.Done()
+				return engine.Credentials{}, ctx.Err()
+			}
 			if fn != nil {
 				return fn()
 			}

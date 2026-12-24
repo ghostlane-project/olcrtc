@@ -4,7 +4,6 @@ package bitrix24
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -34,11 +33,6 @@ const (
 	// reasonReplaced is the server's word that somebody else joined with this
 	// end's own credentials.
 	reasonReplaced = "SIGNALING_SESSION_REPLACED"
-
-	// A guest whose host has not opened the call yet asks again inside one
-	// attempt.
-	hostRetry = 3 * time.Second
-	hostWait  = time.Minute
 )
 
 // lost is the one way the end of an attempt is heard. A join still waited on
@@ -98,29 +92,14 @@ func (s *Session) watchSilence(c *call, sig *signal, timeout time.Duration) {
 	}
 }
 
-// join gets a session into the call. A guest that finds no host waits for one.
+// join gets a session into the call. The wait for a host that has not opened
+// it yet is the provider's, inside the refresh.
 func (s *Session) join(ctx context.Context, refresh bool) error {
-	var first time.Time
-	for {
-		err := s.tryJoin(ctx, refresh)
-		if err == nil {
-			s.pace.joined()
-			return nil
-		}
-		if s.role != authbx.RoleGuest || !errors.Is(err, authbx.ErrNoHost) {
-			return err
-		}
-		if first.IsZero() {
-			first = s.now()
-		}
-		if s.now().Sub(first)+hostRetry > hostWait {
-			return err
-		}
-		if err := s.sleep(ctx, hostRetry); err != nil {
-			return err
-		}
-		refresh = true
+	if err := s.tryJoin(ctx, refresh); err != nil {
+		return err
 	}
+	s.pace.joined()
+	return nil
 }
 
 // pause waits for d unless ctx or the session ends first.

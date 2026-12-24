@@ -15,7 +15,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -102,12 +104,22 @@ type Session struct {
 	pace pace
 	// replaced is set when the server replaced this end's live attempt.
 	replaced atomic.Bool
+	// The reconnecting goroutine alone touches these: how many answers in a
+	// row said the conference is gone, and the class of the last failure.
+	gone      int
+	lastClass error
+
+	// ending is the attempts whose peer connections may still be closing,
+	// guarded by lifecycleMu.
+	ending []<-chan struct{}
 
 	// Seams a test sets before Connect.
 	now    func() time.Time
 	sleep  func(ctx context.Context, d time.Duration) error
 	dialer *websocket.Dialer
 	tune   func(*webrtc.SettingEngine)
+	// closePeer closes one peer connection of an attempt; nil is pc.Close.
+	closePeer func(*webrtc.PeerConnection) error
 }
 
 var (
@@ -162,13 +174,14 @@ func New(_ context.Context, cfg engine.Config) (engine.Session, error) {
 		OnDepart: s.onDepart,
 	}, s.plane, s.closed.Load)
 	s.Configure(engine.ReconnectorConfig{
-		MaxAttempts:   maxReconnects,
+		// The pace counts the failures and ends the session, and reconnect
+		// does the waiting: the reconnector's own count starts over every five
+		// minutes, which this pace's waits take to reach ten.
+		MaxAttempts:   math.MaxInt,
 		CountFailures: true,
 		Reconnect:     s.reconnect,
-		Backoff:       s.pace.wait,
-		OnError:       func(err error) { logger.Debugf("bitrix24: rejoin failed: %v", err) },
-		OnLimit:       s.signalEnded,
-		LimitReason:   "reconnect limit reached",
+		Backoff:       func(int) time.Duration { return 0 },
+		OnError:       s.sayFailed,
 	})
 	return s, nil
 }
@@ -218,6 +231,16 @@ func (s *Session) tryJoin(ctx context.Context, refresh bool) error {
 }
 
 func (s *Session) refreshCredentials(ctx context.Context) error {
+	// The provider may wait here for a host: Close ends that wait.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-s.closeCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	creds, err := s.refresh(ctx)
 	if err != nil {
 		return s.withhold(fmt.Errorf("bitrix24: refresh: %w", err))
@@ -293,19 +316,40 @@ func (s *Session) publish(c *call) bool {
 	replaced := s.cur.Swap(c)
 	s.lifecycleMu.Unlock()
 	if replaced != nil {
-		replaced.teardown()
+		s.retire(replaced)
 	}
 	return true
 }
 
+// retire ends an attempt without waiting for its peer connections, which
+// Close still does.
+func (s *Session) retire(c *call) {
+	gone := c.teardown()
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	s.ending = append(slices.DeleteFunc(s.ending, closedAlready), gone)
+}
+
+func closedAlready(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Session) abandon(c *call) {
-	c.teardown()
+	s.retire(c)
 	s.cur.CompareAndSwap(c, nil)
 }
 
 func (s *Session) attemptOnce(ctx context.Context) error {
 	mediaURL, roomData, origin := s.credentials()
 	c := newCall(s.seq.Add(1), mediaURL, s.NewPlane())
+	if s.closePeer != nil {
+		c.closePeer = s.closePeer
+	}
 	c.hide(roomData)
 	if u, bad := url.Parse(mediaURL); bad == nil {
 		c.hide(u.Hostname())
@@ -371,7 +415,13 @@ func (s *Session) Close() error {
 	s.lifecycleMu.Unlock()
 	s.closeOnce.Do(func() { close(s.closeCh) })
 	if c != nil {
-		c.teardown()
+		s.retire(c)
+	}
+	s.lifecycleMu.Lock()
+	ending := slices.Clone(s.ending)
+	s.lifecycleMu.Unlock()
+	for _, gone := range ending {
+		<-gone
 	}
 	return nil
 }
@@ -402,23 +452,86 @@ func (s *Session) reconnect(ctx context.Context) error {
 	if s.closed.Load() {
 		return ErrSessionClosed
 	}
-	if c := s.cur.Load(); c != nil && c.healthy() {
+	c := s.cur.Load()
+	if c != nil && c.healthy() {
 		return nil
 	}
-	s.pace.begin()
-	if c := s.cur.Swap(nil); c != nil {
-		c.teardown()
+	short := s.pace.begin()
+	// A guest that lost its host waits for the host's return, not for a pace.
+	if c != nil && s.role == authbx.RoleGuest && errors.Is(c.failure(), errHostLeft) {
+		short = false
 	}
-	if s.replaced.Swap(false) {
-		if err := s.sleep(ctx, s.pace.wait(0)); err != nil {
+	if c = s.cur.Swap(nil); c != nil {
+		s.retire(c)
+	}
+	if replaced := s.replaced.Swap(false); replaced || short {
+		if err := s.backOff(ctx); err != nil {
 			return err
 		}
 	}
 	if err := s.join(ctx, true); err != nil {
-		return err
+		return s.failed(ctx, err)
 	}
+	s.gone, s.lastClass = 0, nil
 	s.NotifyReconnect()
 	return nil
+}
+
+// failed is what follows a rejoin that did not work: the end of the session
+// for a guest whose conference is gone twice in a row, else a wait.
+func (s *Session) failed(ctx context.Context, err error) error {
+	if s.role == authbx.RoleGuest && errors.Is(err, authbx.ErrConferenceGone) {
+		s.gone++
+	} else {
+		s.gone = 0
+	}
+	if s.gone > 1 {
+		s.signalEnded("conference gone")
+		return err
+	}
+	if stopped := s.backOff(ctx); stopped != nil {
+		logger.Debugf("bitrix24: rejoin wait ended: %v", stopped)
+	}
+	return err
+}
+
+// backOff counts one failure against the pace and waits it out, or ends the
+// session when more than maxReconnects have come without a join that held.
+func (s *Session) backOff(ctx context.Context) error {
+	wait := s.pace.wait(0)
+	if s.pace.count() > maxReconnects {
+		s.signalEnded("reconnect limit reached")
+		return ErrSessionClosed
+	}
+	return s.sleep(ctx, wait)
+}
+
+// failureClasses are the kinds of failure a log tells apart.
+//
+//nolint:gochecknoglobals // a list of sentinels, read only
+var failureClasses = []error{
+	authbx.ErrConferenceGone, authbx.ErrNoHost, authbx.ErrPairRefused, authbx.ErrUnreachable,
+	ErrJoinTimeout, errRoomNotFound,
+}
+
+// sayFailed logs a failed rejoin where an operator sees it when its kind is
+// new, and at Debug while it repeats.
+func (s *Session) sayFailed(err error) {
+	if s.closed.Load() {
+		return
+	}
+	class := err
+	for _, known := range failureClasses {
+		if errors.Is(err, known) {
+			class = known
+		}
+	}
+	if s.lastClass != nil && errors.Is(class, s.lastClass) {
+		logger.Debugf("bitrix24: rejoin failed: %v", err)
+		return
+	}
+	s.lastClass = class
+	logger.Warnf("bitrix24: rejoin failed: %v", err)
 }
 
 // signalEnded ends the session for good: the rejoins ran out.

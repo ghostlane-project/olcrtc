@@ -112,12 +112,11 @@ func lateBridge(t Target, p Pair, _ string) bool {
 }
 
 // relayPath runs S8: on the local target, the one that can start a child
-// client with the relay hook, for Kontur Talk's datachannel or Bitrix24's,
-// in the cli flavour (S8 starts a client of its own, so one flavour plans it).
+// client with the relay hook, for Kontur Talk's datachannel (Bitrix24's
+// service has no TURN over TLS on 443), in the cli flavour (S8 starts a client of its own, so one flavour plans it).
 func relayPath(t Target, p Pair, client string) bool {
 	_, local := t.(*LocalTarget)
-	return local && (p == Pair{providerKtalk, transportData} || p == Pair{providerBitrix24, transportData}) &&
-		client == cliFlavour
+	return local && p == Pair{providerKtalk, transportData} && client == cliFlavour
 }
 
 // runS0 is the connect cell: the tunnel came up, the runner timed how long

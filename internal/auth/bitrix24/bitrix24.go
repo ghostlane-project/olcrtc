@@ -74,10 +74,12 @@ type Provider struct {
 	slbURL     string
 	client     *http.Client
 	now        func() time.Time
+	stall      time.Duration
+	sleep      func(ctx context.Context, d time.Duration) error
 
 	mu     sync.Mutex
-	hashes map[string]string    // room id to the guest hash of its last register
-	pairs  map[pairKey]heldPair // the host pairs held
+	guests map[guestKey]guestMemory // what each tunnel's guest remembers
+	pairs  map[pairKey]heldPair     // the host pairs held
 }
 
 // New returns a Bitrix24 auth provider.
@@ -179,6 +181,13 @@ type reply struct {
 // send does one request. what names the step: the URL, which can hold the
 // session id, is taken out of a transport error.
 func send(client *http.Client, req *http.Request, what string) (reply, error) {
+	return sendThrough(client, req, what, func(body io.Reader) io.Reader { return body })
+}
+
+// sendThrough is send that reads the answer through what through makes of it.
+func sendThrough(
+	client *http.Client, req *http.Request, what string, through func(io.Reader) io.Reader,
+) (reply, error) {
 	resp, err := client.Do(req)
 	if err != nil {
 		var ue *url.Error
@@ -188,7 +197,7 @@ func send(client *http.Client, req *http.Request, what string) (reply, error) {
 		return reply{}, fmt.Errorf("%w: %s: %w", ErrUnreachable, what, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, bodyLimit))
+	body, err := io.ReadAll(io.LimitReader(through(resp.Body), bodyLimit))
 	if err != nil {
 		return reply{}, fmt.Errorf("%w: %s: read answer: %w", ErrUnreachable, what, err)
 	}

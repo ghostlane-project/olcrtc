@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode"
 
 	"github.com/openlibrecommunity/olcrtc/internal/auth"
@@ -50,6 +51,10 @@ type fakeAnswer struct {
 	status int // 0 = 200
 	body   string
 	header map[string]string
+	// stall sends the start of the body and then nothing; drip sends it in
+	// that many pieces, a pause before each.
+	stall bool
+	drip  int
 }
 
 // goodAnswers is a conference with a host in its call.
@@ -70,6 +75,7 @@ func goodAnswers() map[string]fakeAnswer {
 type seen struct {
 	step, method, host, path, query, body string
 	header                                http.Header
+	from                                  string
 }
 
 type fake struct {
@@ -113,7 +119,7 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.calls = append(f.calls, seen{
 		step: step, method: r.Method, host: r.Host, path: r.URL.Path,
-		query: r.URL.RawQuery, body: string(body), header: r.Header.Clone(),
+		query: r.URL.RawQuery, body: string(body), header: r.Header.Clone(), from: r.RemoteAddr,
 	})
 	var a fakeAnswer
 	if q := f.answers[step]; len(q) > 0 {
@@ -129,7 +135,43 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 	if a.status != 0 {
 		w.WriteHeader(a.status)
 	}
-	_, _ = w.Write([]byte(a.body))
+	f.write(w, r, a)
+}
+
+const dripPause = 100 * time.Millisecond
+
+func (f *fake) write(w http.ResponseWriter, r *http.Request, a fakeAnswer) {
+	flush := func() {
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+	}
+	switch {
+	case a.stall:
+		_, _ = w.Write([]byte(a.body[:20]))
+		flush()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	case a.drip > 0:
+		size := len(a.body)/a.drip + 1
+		for rest := a.body; rest != ""; {
+			time.Sleep(dripPause)
+			n := min(size, len(rest))
+			_, _ = w.Write([]byte(rest[:n]))
+			flush()
+			rest = rest[n:]
+		}
+	default:
+		_, _ = w.Write([]byte(a.body))
+	}
+}
+
+func (f *fake) queue(step string, a ...fakeAnswer) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.answers[step] = a
 }
 
 func (f *fake) requests(step string) []seen {
@@ -158,6 +200,7 @@ func dialingClient(addr string) *http.Client {
 func (f *fake) provider() *Provider {
 	p := New()
 	p.client = dialingClient(f.srv.Listener.Addr().String())
+	waits(p) // a wait for the host takes no time in a test
 	return p
 }
 
@@ -269,18 +312,24 @@ func checkBalancer(t *testing.T, lb seen, mustCreate, body string) {
 	}
 }
 
-func TestTheSecondGuestSendsTheFirstsHash(t *testing.T) {
+func TestTheGuestHashIsOneTunnels(t *testing.T) {
 	f := newFake(t, nil)
 	p := f.provider()
-	for _, room := range []string{fakeRoomID, fakeRoomID, fakePortal + "/wxyz5678"} {
-		if _, err := issue(t, p, room); err != nil {
+	rows := []struct{ room, name, hash string }{
+		{fakeRoomID, "Ann", ""},
+		{fakeRoomID, "Ann", fakeHash},
+		{fakeRoomID, "Bob", ""},
+		{fakePortal + "/wxyz5678", "Ann", ""},
+	}
+	for _, row := range rows {
+		if _, err := p.Issue(context.Background(), auth.Config{RoomURL: row.room, Name: row.name}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	regs := f.requests(stepReg)
-	for i, want := range []string{"", fakeHash, ""} {
-		if !strings.Contains(regs[i].body, "&user_hash="+want+"&") {
-			t.Errorf("register %d = %q, want user_hash %q", i, regs[i].body, want)
+	for i, row := range rows {
+		if !strings.Contains(regs[i].body, "&user_hash="+row.hash+"&") {
+			t.Errorf("register %d = %q, want user_hash %q", i, regs[i].body, row.hash)
 		}
 	}
 }

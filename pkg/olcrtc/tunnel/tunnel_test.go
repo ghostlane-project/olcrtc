@@ -84,3 +84,15 @@ func TestRunUsesMappedConfig(t *testing.T) {
 		t.Fatalf("runner config = %#v", got)
 	}
 }
+
+// ai-generated: this test. The library server has no pair source, so it could
+// only join a bitrix24 call as a guest.
+func TestTheLibraryServerRefusesBitrix24(t *testing.T) {
+	srv := &Server{
+		cfg: Config{Provider: "bitrix24"},
+		run: func(context.Context, server.Config) error { return errRunner },
+	}
+	if err := srv.Run(context.Background()); !errors.Is(err, ErrProviderUnsupported) {
+		t.Fatalf("Run() = %v", err)
+	}
+}

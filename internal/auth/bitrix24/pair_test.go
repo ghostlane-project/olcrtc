@@ -471,3 +471,17 @@ func TestReuseIsTheAnswersValue(t *testing.T) {
 		}
 	}
 }
+
+// ai-generated: this test. A refused pair is dropped; the time the platform
+// asked to be left alone for is not.
+func TestADroppedPairKeepsTheQuietTime(t *testing.T) {
+	b := newBed(t, pairAnswer(fakeUserToken, 0))
+	b.mustJoin()
+	b.answer(fakeAnswer{status: http.StatusServiceUnavailable, header: map[string]string{"Retry-After": "30"}})
+	b.lb.queue(stepLB, refusedJoin)
+	_, err := b.join()
+	checkClass(t, err, "unreachable")
+	if n := b.asked(); n != 2 {
+		t.Fatalf("%d asks, one was inside the quiet time", n)
+	}
+}

@@ -4,15 +4,10 @@ package bitrix24
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
-
-	authbx "github.com/openlibrecommunity/olcrtc/internal/auth/bitrix24"
-	"github.com/openlibrecommunity/olcrtc/internal/engine"
 )
 
 func TestBackoffDoublesToSixtyAndResetsAfterFiveMinutesJoined(t *testing.T) {
@@ -42,7 +37,7 @@ func TestBackoffDoublesToSixtyAndResetsAfterFiveMinutesJoined(t *testing.T) {
 	}
 }
 
-// fakeClock makes the guest's wait take no time.
+// fakeClock makes the pace's waits take no time.
 type fakeClock struct {
 	mu    sync.Mutex
 	now   time.Time
@@ -50,7 +45,7 @@ type fakeClock struct {
 }
 
 func (c *fakeClock) use(e *end) {
-	c.now = e.born.Add(time.Minute)
+	c.now = e.born.Add(time.Second)
 	e.now = func() time.Time {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -65,58 +60,14 @@ func (c *fakeClock) use(e *end) {
 	}
 }
 
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
 func (c *fakeClock) slept() []time.Duration {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.waits)
-}
-
-// noHost answers ErrNoHost the first n times.
-func noHost(identity string, n int32) func() (engine.Credentials, error) {
-	var calls atomic.Int32
-	return func() (engine.Credentials, error) {
-		if calls.Add(1) <= n {
-			return engine.Credentials{}, authbx.ErrNoHost
-		}
-		return creds(identity, "a", fakeMediaURL), nil
-	}
-}
-
-func threes(n int) []time.Duration {
-	return slices.Repeat([]time.Duration{3 * time.Second}, n)
-}
-
-func TestAGuestWaitsForTheHostEveryThreeSeconds(t *testing.T) {
-	t.Parallel()
-	f := newFakeSFU(t)
-	e := newEnd(t, f, guest(0), "a")
-	e.connect()
-	clock := &fakeClock{}
-	clock.use(e)
-	var rejoined atomic.Int32
-	e.SetReconnectCallback(func() { rejoined.Add(1) })
-	e.onRefresh(noHost(guest(0), 5))
-	e.watch()
-	e.Reconnect("test")
-	eventually(t, "a rejoin", func() bool { return rejoined.Load() == 1 })
-	if !slices.Equal(clock.slept(), threes(5)) || e.refreshes.Load() != 6 || e.pace.count() != 0 {
-		t.Fatalf("waits %v, %d refreshes, %d counted failures", clock.slept(), e.refreshes.Load(), e.pace.count())
-	}
-}
-
-func TestAGuestGivesUpOnAHostAfterAMinute(t *testing.T) {
-	t.Parallel()
-	f := newFakeSFU(t)
-	for identity, tries := range map[string]int32{guest(0): 21, hostIdentity: 1} {
-		e := newEnd(t, f, identity, "a")
-		clock := &fakeClock{}
-		clock.use(e)
-		e.onRefresh(noHost(identity, 1000))
-		if err := e.Connect(context.Background()); !errors.Is(err, authbx.ErrNoHost) {
-			t.Fatalf("%s: %v", identity, err)
-		}
-		if n := e.refreshes.Load(); n != tries || !slices.Equal(clock.slept(), threes(int(tries)-1)) {
-			t.Fatalf("%s: %d tries, waits %v", identity, n, clock.slept())
-		}
-	}
 }

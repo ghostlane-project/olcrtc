@@ -86,13 +86,11 @@ func TestTheBitrix24PairRunsTheLoadCells(t *testing.T) {
 	}
 }
 
-func TestS8AppliesToBitrix24InTheCliFlavourOnTheLocalTarget(t *testing.T) {
-	local := bitrixTarget(t, fakeBitrix)
-	if !relayPath(local, bitrixPair, cliFlavour) {
-		t.Error("S8 does not apply to bitrix24/datachannel, cli, local")
-	}
-	if relayPath(local, bitrixPair, mobileFlavour) || relayPath(&LinkTarget{}, bitrixPair, cliFlavour) {
-		t.Error("S8 applies to the mobile flavour or to a link target")
+// The service's turns: address is no relay (measured 12-24), so there is no
+// TURN over TLS on 443 to force a client onto.
+func TestS8DoesNotApplyToBitrix24(t *testing.T) {
+	if relayPath(bitrixTarget(t, fakeBitrix), bitrixPair, cliFlavour) {
+		t.Error("S8 applies to bitrix24/datachannel")
 	}
 }
 
@@ -428,7 +426,7 @@ func TestS9AndS10ApplyOnlyToTheBitrix24PairInTheCliFlavourOnTheLocalTarget(t *te
 	for _, s := range scenariosFor(local, bitrixPair, cliFlavour) {
 		ids = append(ids, s.ID)
 	}
-	if want := []string{"S0", "S8", "S9", "S10"}; !slices.Equal(ids, want) {
+	if want := []string{"S0", "S9", "S10"}; !slices.Equal(ids, want) {
 		t.Errorf("the cli cells run %q, want %q", ids, want)
 	}
 	for _, id := range []string{"S9", "S10"} {

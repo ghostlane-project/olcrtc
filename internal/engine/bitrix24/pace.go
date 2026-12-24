@@ -12,6 +12,8 @@ const (
 	paceMax   = time.Minute
 	// heldFor is how long a join has to hold for the pace to start over.
 	heldFor = 5 * time.Minute
+	// shortJoin is how long a join has to hold not to count as a failure.
+	shortJoin = 10 * time.Second
 )
 
 // pace spaces failed rejoins, doubling from a second to a minute.
@@ -24,14 +26,19 @@ type pace struct {
 }
 
 // begin is the start of a rejoin: after a join that held, the count starts
-// over.
-func (p *pace) begin() {
+// over. It reports whether the join just lost had held next to no time.
+func (p *pace) begin() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.joinedAt.IsZero() && p.now().Sub(p.joinedAt) >= heldFor {
+	if p.joinedAt.IsZero() {
+		return false
+	}
+	held := p.now().Sub(p.joinedAt)
+	p.joinedAt = time.Time{}
+	if held >= heldFor {
 		p.failures = 0
 	}
-	p.joinedAt = time.Time{}
+	return held < shortJoin
 }
 
 func (p *pace) joined() {
