@@ -14,7 +14,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/livekit/protocol/livekit"
@@ -60,6 +62,8 @@ type fakeSFU struct {
 	channels []seenChannel
 
 	pingInterval, pingTimeout int
+	// talks makes every connection say something five times a second.
+	talks bool
 }
 
 type fakeConn struct {
@@ -75,6 +79,8 @@ type fakeConn struct {
 	pubWait  []webrtc.ICECandidateInit
 	subWait  []webrtc.ICECandidateInit
 	gone     bool
+
+	silent, kept atomic.Bool
 }
 
 func newFakeSFU(t *testing.T) *fakeSFU {
@@ -196,6 +202,7 @@ func (f *fakeSFU) serve(w http.ResponseWriter, r *http.Request) {
 		old.close()
 	}
 	c.welcome(others)
+	go c.chat()
 	for _, other := range others {
 		other.send(joinedFrame(c.identity, c.sid))
 	}
@@ -225,6 +232,9 @@ func (c *fakeConn) welcome(others []*fakeConn) {
 }
 
 func (c *fakeConn) send(v any) {
+	if c.silent.Load() {
+		return
+	}
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return
@@ -318,7 +328,11 @@ type fakeIn struct {
 }
 
 func (c *fakeConn) read() {
-	defer c.close()
+	defer func() {
+		if !c.kept.Load() {
+			c.close()
+		}
+	}()
 	for {
 		_, raw, err := c.ws.ReadMessage()
 		if err != nil {
@@ -442,5 +456,119 @@ func (f *fakeSFU) forward(from *fakeConn, frame []byte) {
 		if channelOpen(dc) {
 			_ = dc.Send(out)
 		}
+	}
+}
+
+// chat keeps the socket talking, so that only going silent makes it silent.
+func (c *fakeConn) chat() {
+	c.fake.mu.Lock()
+	talks := c.fake.talks
+	c.fake.mu.Unlock()
+	for talks && !c.isGone() {
+		c.send(map[string]any{"speakersChanged": map[string]any{}})
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+func (f *fakeSFU) chatter() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.talks = true
+}
+
+// timing is the ping interval and timeout of the next joins, in seconds.
+func (f *fakeSFU) timing(interval, timeout int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pingInterval, f.pingTimeout = interval, timeout
+}
+
+func (f *fakeSFU) replacements(data string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.replaced[data]
+}
+
+// closeSocket drops the signalling; a kept connection only says goodbye.
+func (c *fakeConn) closeSocket() {
+	if c.kept.Load() {
+		c.goodbye()
+		return
+	}
+	_ = c.ws.Close()
+}
+
+// keep makes the fake hold the connection after the client has left it.
+func (c *fakeConn) keep() { c.kept.Store(true) }
+
+func (c *fakeConn) sendLeave(reason string) {
+	c.send(map[string]any{"leave": map[string]any{"reason": reason, "canReconnect": false}})
+}
+
+// goSilent stops every frame, pongs included.
+func (c *fakeConn) goSilent() { c.silent.Store(true) }
+
+// peers is the connection's two peer connections.
+func (c *fakeConn) peers() []*webrtc.PeerConnection {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return []*webrtc.PeerConnection{c.pub, c.sub}
+}
+
+// failICE stops answering ICE without a word, and leaves the signalling up.
+func (c *fakeConn) failICE() {
+	for _, pc := range c.peers() {
+		if pc != nil {
+			_ = pc.SCTP().Transport().ICETransport().Stop()
+		}
+	}
+}
+
+// closePeers closes the peer connections, which the client is told over DTLS,
+// and leaves the signalling up.
+func (c *fakeConn) closePeers() {
+	for _, pc := range c.peers() {
+		if pc != nil {
+			_ = pc.Close()
+		}
+	}
+}
+
+func (c *fakeConn) sendLeft(identity, sid string) {
+	c.send(map[string]any{"participantLeft": map[string]any{"userId": identity, "sid": sid}})
+}
+
+func (f *fakeSFU) others(identity string) []*fakeConn {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*fakeConn
+	for _, c := range f.conns {
+		if c.identity != identity && !c.isGone() {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// participantGone tells the others that identity left.
+func (f *fakeSFU) participantGone(identity string) {
+	sid := "PA_" + identity
+	if c := f.live(identity); c != nil {
+		sid = c.sid
+	}
+	for _, c := range f.others(identity) {
+		c.sendLeft(identity, sid)
+	}
+}
+
+// participantBack tells the others that identity came back under a new sid,
+// and nothing of the old one.
+func (f *fakeSFU) participantBack(identity string) {
+	f.mu.Lock()
+	f.seq[identity]++
+	sid := "PA_" + identity + string("abcdefghijklmnopqrstuvwxyz"[(f.seq[identity]-1)%26])
+	f.mu.Unlock()
+	for _, c := range f.others(identity) {
+		c.send(joinedFrame(identity, sid))
 	}
 }

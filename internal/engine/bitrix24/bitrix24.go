@@ -64,7 +64,11 @@ var (
 	errLeft      = errors.New("bitrix24: the server ended the call")
 	errSignalEnd = errors.New("bitrix24: signalling socket closed")
 	errICEFailed = errors.New("bitrix24: ICE failed")
+	errICEClosed = errors.New("bitrix24: peer connection closed by the server")
 	errNoSID     = errors.New("bitrix24: join without a participant id")
+	errSilent    = errors.New("bitrix24: the server went silent")
+	errHostLeft  = errors.New("bitrix24: the host left")
+	errAsked     = errors.New("bitrix24: a rejoin was asked for")
 )
 
 // Session is the Bitrix24 engine handle.
@@ -95,8 +99,13 @@ type Session struct {
 	siteMu sync.Mutex
 	site   string
 
+	pace pace
+	// replaced is set when the server replaced this end's live attempt.
+	replaced atomic.Bool
+
 	// Seams a test sets before Connect.
 	now    func() time.Time
+	sleep  func(ctx context.Context, d time.Duration) error
 	dialer *websocket.Dialer
 	tune   func(*webrtc.SettingEngine)
 }
@@ -139,6 +148,8 @@ func New(_ context.Context, cfg engine.Config) (engine.Session, error) {
 		mediaURL: cfg.URL, roomData: cfg.Token, origin: cfg.Extra[authbx.CredentialKeyOrigin],
 		closeCh: make(chan struct{}), born: time.Now(), now: time.Now, dialer: &dialer,
 	}
+	s.sleep = s.pause
+	s.pace.now = func() time.Time { return s.now() }
 	s.Init(lkdata.Config{
 		Prefix:    "bitrix24",
 		ErrClosed: ErrSessionClosed, ErrNoChannel: ErrNoDataChannel, ErrEnded: ErrDestinationEnded,
@@ -148,11 +159,13 @@ func New(_ context.Context, cfg engine.Config) (engine.Session, error) {
 		PeerName:            peerName(s.room),
 		OnData:              cfg.OnData, OnDatagram: cfg.OnDatagram,
 		OnPeerData: cfg.OnPeerData, OnPeerDatagram: cfg.OnPeerDatagram,
+		OnDepart: s.onDepart,
 	}, s.plane, s.closed.Load)
 	s.Configure(engine.ReconnectorConfig{
 		MaxAttempts:   maxReconnects,
 		CountFailures: true,
 		Reconnect:     s.reconnect,
+		Backoff:       s.pace.wait,
 		OnError:       func(err error) { logger.Debugf("bitrix24: rejoin failed: %v", err) },
 		OnLimit:       s.signalEnded,
 		LimitReason:   "reconnect limit reached",
@@ -186,9 +199,9 @@ func (s *Session) Connect(ctx context.Context) error {
 	return s.join(ctx, s.now().Sub(s.born) > freshFor)
 }
 
-// join makes one attempt, on fresh credentials when asked. A media room that
-// is gone at the upgrade is asked for again at once, once.
-func (s *Session) join(ctx context.Context, refresh bool) error {
+// tryJoin makes one attempt, on fresh credentials when asked. A media room
+// that is gone at the upgrade is asked for again at once, once.
+func (s *Session) tryJoin(ctx context.Context, refresh bool) error {
 	if refresh {
 		if err := s.refreshCredentials(ctx); err != nil {
 			return err
@@ -326,13 +339,13 @@ func (s *Session) open(ctx context.Context, c *call, roomData, origin string) er
 	}
 	go func() {
 		sig.run(func(f serverFrame) { s.onFrame(c, f) })
-		c.fail(errSignalEnd)
+		s.lost(c, lostSocket, errSignalEnd)
 	}()
 	timer := time.NewTimer(joinTimeout)
 	defer timer.Stop()
 	select {
 	case <-c.ready:
-		return nil
+		return c.goLive()
 	case <-c.failed:
 		return c.failure()
 	case <-c.done():
@@ -370,16 +383,31 @@ func (s *Session) Reconnect(reason string) {
 		return
 	}
 	logger.Infof("bitrix24: reconnect requested: %s", authbx.MaskText(reason))
+	// The attempt is marked first, or the rejoin would find it healthy.
+	if c := s.cur.Load(); c != nil && c.joined() {
+		c.fail(errAsked)
+	}
 	s.Request(s.closed.Load(), false)
 }
 
-// reconnect tears the attempt down and joins again on fresh credentials.
+// reconnect tears the attempt down and joins again on fresh credentials. A
+// request raised by an attempt that has since been replaced finds the current
+// one healthy and does nothing.
 func (s *Session) reconnect(ctx context.Context) error {
 	if s.closed.Load() {
 		return ErrSessionClosed
 	}
+	if c := s.cur.Load(); c != nil && c.healthy() {
+		return nil
+	}
+	s.pace.begin()
 	if c := s.cur.Swap(nil); c != nil {
 		c.teardown()
+	}
+	if s.replaced.Swap(false) {
+		if err := s.sleep(ctx, s.pace.wait(0)); err != nil {
+			return err
+		}
 	}
 	if err := s.join(ctx, true); err != nil {
 		return err

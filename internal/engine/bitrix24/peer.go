@@ -47,6 +47,9 @@ type call struct {
 	have     uint8
 	err      error
 	torn     bool
+	// live is set once the join is over and an end of the call asks for a
+	// rejoin.
+	live bool
 
 	once sync.Once
 }
@@ -74,21 +77,47 @@ func (c *call) mark(step uint8) {
 	}
 }
 
-// fail ends a join that is still waited on, with its first reason.
-func (c *call) fail(err error) {
+// fail records why the attempt is over, the first reason only, which ends a
+// join still waited on. It reports whether this was the first and whether the
+// attempt had joined.
+func (c *call) fail(err error) (bool, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.err != nil {
-		return
+		return false, c.live
 	}
 	c.err = err
 	close(c.failed)
+	return true, c.live
 }
 
 func (c *call) failure() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.err
+}
+
+// goLive ends the join: the attempt is the session's until it fails.
+func (c *call) goLive() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.err != nil {
+		return c.err
+	}
+	c.live = true
+	return nil
+}
+
+func (c *call) joined() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.live
+}
+
+func (c *call) healthy() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.live && c.err == nil
 }
 
 // setSignal hands the attempt its socket; a torn down attempt closes it.
@@ -189,11 +218,11 @@ func (s *Session) onFrame(c *call, f serverFrame) {
 	case frameUpdate:
 		c.plane.ApplyParticipants(f.Participants)
 	case frameLeave:
-		err = errLeft
+		s.onLeave(c, f.Reason)
 	case framePong, frameUnknown:
 	}
 	if err != nil {
-		c.fail(err)
+		s.lost(c, lostSignalling, err)
 	}
 }
 
@@ -211,6 +240,7 @@ func (s *Session) onJoin(c *call, j *joinInfo) error {
 	c.mu.Unlock()
 	if sig != nil {
 		go sig.ping(pingEvery(*j))
+		go s.watchSilence(c, sig, j.PingTimeout)
 	}
 	return s.offerPublisher(c)
 }
@@ -229,6 +259,15 @@ func (s *Session) newPeerConnection(c *call, target string) (*webrtc.PeerConnect
 		}
 	})
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) { s.onState(c, pc, target, state) })
+	pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
+		// lost ignores the states of this end's own teardown.
+		if state == webrtc.ICEConnectionStateFailed {
+			s.lost(c, lostICE, errICEFailed)
+		}
+		if state == webrtc.ICEConnectionStateClosed {
+			s.lost(c, lostClosed, errICEClosed)
+		}
+	})
 	if !c.keep(target, pc) {
 		return nil, ErrSessionClosed
 	}
@@ -246,9 +285,6 @@ func (s *Session) onState(c *call, pc *webrtc.PeerConnection, target string, sta
 	if connected {
 		c.logPair(pc)
 		c.mark(step)
-	}
-	if state == webrtc.PeerConnectionStateFailed {
-		c.fail(errICEFailed)
 	}
 }
 

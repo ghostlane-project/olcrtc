@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -185,5 +186,47 @@ func TestARequestRaisedBeforeAnAttemptIsDropped(t *testing.T) {
 	}
 	if r.Drain() {
 		t.Fatal("a request from before the attempt outlived it")
+	}
+}
+
+// ai-generated: this test.
+func TestBackoffOptionIsUsed(t *testing.T) {
+	for _, countFailures := range []bool{false, true} {
+		var calls atomic.Int32
+		var mu sync.Mutex
+		var waits []int
+		done := make(chan struct{})
+		r := NewReconnector(ReconnectorConfig{
+			MaxAttempts:   5,
+			CountFailures: countFailures,
+			RouteProbe:    func() bool { return true },
+			Backoff: func(n int) time.Duration {
+				mu.Lock()
+				defer mu.Unlock()
+				waits = append(waits, n)
+				return time.Millisecond
+			},
+			Reconnect: func(context.Context) error {
+				if calls.Add(1) <= 3 {
+					return errors.New("refused")
+				}
+				close(done)
+				return nil
+			},
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		go r.Watch(ctx, nil)
+		r.Request(false, false)
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Errorf("counting failures %v: the fourth attempt did not come", countFailures)
+		}
+		cancel()
+		mu.Lock()
+		if !slices.Equal(waits, []int{1, 2, 3}) {
+			t.Errorf("counting failures %v: Backoff called with %v", countFailures, waits)
+		}
+		mu.Unlock()
 	}
 }
