@@ -66,6 +66,9 @@ type fakeSFU struct {
 	talks bool
 	// ice is the ICE servers the next joins name.
 	ice []any
+	// channelsAfter is how long after the subscriber is connected its two
+	// channels are made; zero makes them with the offer.
+	channelsAfter time.Duration
 }
 
 type fakeConn struct {
@@ -304,6 +307,34 @@ func (c *fakeConn) offerSubscriber() {
 	if pc == nil {
 		return
 	}
+	c.fake.mu.Lock()
+	after := c.fake.channelsAfter
+	c.fake.mu.Unlock()
+	c.mu.Lock()
+	c.sub = pc
+	c.mu.Unlock()
+	if after == 0 {
+		c.channelsDown(pc)
+	} else {
+		// The offer still has to carry a data section.
+		if _, err := pc.CreateDataChannel("_other", nil); err != nil {
+			return
+		}
+		pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+			if state == webrtc.PeerConnectionStateConnected {
+				time.AfterFunc(after, func() { c.channelsDown(pc) })
+			}
+		})
+	}
+	offer, err := pc.CreateOffer(nil)
+	if err != nil || pc.SetLocalDescription(offer) != nil {
+		return
+	}
+	c.send(map[string]any{"offer": map[string]any{"type": "offer", "sdp": offer.SDP}})
+}
+
+// channelsDown makes the two channels toward the participant.
+func (c *fakeConn) channelsDown(pc *webrtc.PeerConnection) {
 	rel, err := pc.CreateDataChannel(lkdata.LabelReliable, nil)
 	if err != nil {
 		return
@@ -313,13 +344,8 @@ func (c *fakeConn) offerSubscriber() {
 		return
 	}
 	c.mu.Lock()
-	c.sub, c.subRel, c.subLossy = pc, rel, lossy
-	c.mu.Unlock()
-	offer, err := pc.CreateOffer(nil)
-	if err != nil || pc.SetLocalDescription(offer) != nil {
-		return
-	}
-	c.send(map[string]any{"offer": map[string]any{"type": "offer", "sdp": offer.SDP}})
+	defer c.mu.Unlock()
+	c.subRel, c.subLossy = rel, lossy
 }
 
 //nolint:tagliatelle // the service's camelCase wire names
