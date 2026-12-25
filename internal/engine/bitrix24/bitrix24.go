@@ -212,7 +212,7 @@ func (s *Session) attempt() uint64 {
 }
 
 // Connect joins the conference. It returns once both peer connections are up
-// and the publisher's channels are open.
+// and a channel is open each way, so an answer to the first word can arrive.
 func (s *Session) Connect(ctx context.Context) error {
 	return s.join(ctx, s.now().Sub(s.born) > freshFor)
 }

@@ -209,6 +209,28 @@ func TestAHostAndAGuestCarryBytesBothWays(t *testing.T) {
 	}
 }
 
+// The media server drops what is sent to a participant whose channels it has
+// not opened, so an end is up only once the first reply can reach it.
+func TestAnEndIsUpOnceItCanBeAnswered(t *testing.T) {
+	t.Parallel()
+	f := newFakeSFU(t)
+	host := join(t, f, hostIdentity)
+	f.mu.Lock()
+	f.channelsAfter = 500 * time.Millisecond
+	f.mu.Unlock()
+	g := newEnd(t, f, guest(0), "a")
+	g.connect()
+	if !f.subscribed(guest(0)) {
+		t.Fatal("up before the media server can reach it")
+	}
+	if err := host.SendTo(g.LocalPeerID(), []byte("welcome")); err != nil {
+		t.Fatal(err)
+	}
+	if string(take(t, g.data, host.LocalPeerID(), 7)) != "welcome" {
+		t.Fatal("wrong reply")
+	}
+}
+
 func TestThePublisherOffersDataAndNoTrack(t *testing.T) {
 	t.Parallel()
 	f := newFakeSFU(t)

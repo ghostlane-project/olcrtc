@@ -333,14 +333,16 @@ func (s *Session) newPeerConnection(c *call, target string) (*webrtc.PeerConnect
 func (s *Session) onState(c *call, pc *webrtc.PeerConnection, target string, state webrtc.PeerConnectionState) {
 	logger.Debugf("bitrix24: %s peer connection %s", target, state)
 	connected := state == webrtc.PeerConnectionStateConnected
-	up, step := &c.subUp, haveSubscriber
+	up := &c.subUp
 	if target == targetPublisher {
-		up, step = &c.pubUp, havePublisher
+		up = &c.pubUp
 	}
 	up.Store(connected)
 	if connected {
 		c.logPair(pc)
-		c.mark(step)
+		if target == targetPublisher {
+			c.mark(havePublisher)
+		}
 	}
 }
 
@@ -390,6 +392,11 @@ func (s *Session) onOffer(c *call, offer webrtc.SessionDescription) error {
 			switch dc.Label() {
 			case lkdata.LabelReliable:
 				s.Wire(c.plane, false, true, dc)
+				// Not the peer connection's word: the media server drops
+				// what it is sent for a participant until this channel is
+				// open, and the reply of a host close to it, which comes
+				// once, is there sooner.
+				dc.OnOpen(func() { c.mark(haveSubscriber) })
 			case lkdata.LabelLossy:
 				s.Wire(c.plane, false, false, dc)
 			}
