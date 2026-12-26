@@ -3,6 +3,7 @@ package dion
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,6 +32,52 @@ func TestJoinLostDuringTheReconnectCallbackIsRejoined(t *testing.T) {
 	go s.WatchConnection(ctx)
 	s.Reconnect("test")
 	within(t, 15*time.Second, "a second rejoin after the new join was kicked", func() bool { return notified.Load() >= 2 })
+}
+
+// bareJoin is a join of a session of its own, with no call behind it.
+func bareJoin(t *testing.T) *generation {
+	t.Helper()
+	sess, err := New(context.Background(), engine.Config{Extra: map[string]string{"event_id": testEvent}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, ok := sess.(*Session)
+	if !ok {
+		t.Fatalf("New returned %T", sess)
+	}
+	return newGeneration(s, &signal{}, "me")
+}
+
+// The call can end a join in the moment its media comes up. Connect may find
+// both told, and a lost join is not a live one.
+func TestAJoinLostBeforeItsMediaCameUpFails(t *testing.T) {
+	for range 100 {
+		g := bareJoin(t)
+		g.lose("the call ended it")
+		g.cameUp()
+		if err := g.awaitConnected(context.Background()); !errors.Is(err, ErrConnectFailed) {
+			t.Fatalf("a lost join was taken for a live one: %v", err)
+		}
+	}
+}
+
+// The two are told by different goroutines: whichever comes first, the loss is
+// heard, by Connect or by the supervisor, and only by one of them.
+func TestALossBesideTheMediaIsAlwaysHeard(t *testing.T) {
+	for i := range 5000 {
+		g := bareJoin(t)
+		start := make(chan struct{})
+		var both sync.WaitGroup
+		both.Go(func() { <-start; g.cameUp() })
+		both.Go(func() { <-start; g.lose("the call ended it") })
+		close(start)
+		both.Wait()
+		failed := g.awaitConnected(context.Background()) != nil
+		asked := g.s.Request(false, false) == engine.ReconnectCoalesced
+		if failed == asked {
+			t.Fatalf("round %d: Connect failed %v, a rejoin was asked for %v", i, failed, asked)
+		}
+	}
 }
 
 // DION also ends a call by closing the media on both ends with no you_kicked;

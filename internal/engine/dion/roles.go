@@ -91,14 +91,26 @@ type generation struct {
 	joined chan youJoined
 	answer chan sdpAnswer
 
-	connected     chan struct{}
-	connectedOnce sync.Once
-	failed        chan struct{}
-	failedOnce    sync.Once
-	done          chan struct{}
-	doneOnce      sync.Once
-	lostOnce      sync.Once
+	// phase is where the join is. The media's news and a loss come from
+	// different goroutines and one value decides between them, so of connected
+	// and failed only one is ever closed.
+	phaseMu   sync.Mutex
+	phase     joinPhase
+	connected chan struct{}
+	failed    chan struct{}
+
+	done     chan struct{}
+	doneOnce sync.Once
 }
+
+// joinPhase is where a join is.
+type joinPhase int
+
+const (
+	joining  joinPhase = iota // Connect waits for the media
+	joinUp                    // the media came up
+	joinLost                  // the join ended by itself
+)
 
 func newGeneration(s *Session, sig *signal, sessionID string) *generation {
 	g := &generation{
@@ -130,15 +142,6 @@ func (g *generation) isDone() bool {
 	}
 }
 
-func (g *generation) wasConnected() bool {
-	select {
-	case <-g.connected:
-		return true
-	default:
-		return false
-	}
-}
-
 func (g *generation) connectedNow() bool {
 	if g.isDone() {
 		return false
@@ -161,20 +164,37 @@ func (g *generation) teardown() {
 	}
 }
 
+// cameUp reports that the media is up, unless the join was lost before it.
+func (g *generation) cameUp() {
+	if g.enter(joinUp) == joining {
+		close(g.connected)
+	}
+}
+
 // lose reports that this join is over: Connect hears it if the join never got
 // as far as connecting, the supervisor if it did.
 func (g *generation) lose(reason string) {
-	g.lostOnce.Do(func() {
-		if g.isDone() {
-			return
-		}
+	if g.isDone() {
+		return
+	}
+	switch g.enter(joinLost) {
+	case joining:
 		logger.Infof("dion: join lost: %s", reason)
-		if !g.wasConnected() {
-			g.failedOnce.Do(func() { close(g.failed) })
-			return
-		}
+		close(g.failed)
+	case joinUp:
+		logger.Infof("dion: join lost: %s", reason)
 		g.s.reconnectAttempt(g)
-	})
+	case joinLost:
+	}
+}
+
+// enter moves the join on to next, never back, and says where it was.
+func (g *generation) enter(next joinPhase) joinPhase {
+	g.phaseMu.Lock()
+	defer g.phaseMu.Unlock()
+	was := g.phase
+	g.phase = max(was, next)
+	return was
 }
 
 // run reads the signalling socket's events until it ends.
@@ -371,7 +391,7 @@ func (g *generation) watch(pc *webrtc.PeerConnection) {
 		logger.Debugf("dion: ice %s", state)
 		switch state {
 		case webrtc.ICEConnectionStateConnected, webrtc.ICEConnectionStateCompleted:
-			g.connectedOnce.Do(func() { close(g.connected) })
+			g.cameUp()
 		case webrtc.ICEConnectionStateFailed:
 			g.lose("ICE failed")
 		case webrtc.ICEConnectionStateNew, webrtc.ICEConnectionStateChecking,
