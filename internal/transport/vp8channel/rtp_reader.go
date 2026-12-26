@@ -28,13 +28,15 @@ const reorderWindow = 256
 // and one lost packet held control and data behind it for twenty seconds, long
 // enough for the sender to count the path dark (issue #12).
 //
-// It has to outlast a repair, not just reordering: on every provider but
-// Jitsi the engine asks for a lost packet every nackInterval (package
-// engine), so a repaired packet lands that and a round trip late. A gap given
-// up sooner than that throws the repair away and loses the frame anyway.
-// Three hundred covers it and a round trip of 200 ms with room to spare, and
-// still ends the twenty-second holds it was added for. What is whole behind
-// the gap does not wait for it (passOn).
+// It has to outlast a repair, not just reordering: where an engine asks the
+// relay for what is missing it asks every nackInterval (package engine), so a
+// repaired packet lands that and a round trip late. A gap given up sooner
+// throws the repair away and loses the frame anyway. Three hundred covers a
+// round trip of 200 ms, and still ends the twenty-second holds it was added
+// for. On a full lane that loses packets the places run out first: every
+// packet of a broken frame takes one, so the 256 last some 210 ms at one lost
+// packet in a hundred and 110 ms at three. What is whole behind the gap does
+// not wait for it (passOn).
 //
 // ai-generated: the time bound.
 const reorderHold = 300 * time.Millisecond

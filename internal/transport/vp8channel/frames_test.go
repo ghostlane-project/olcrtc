@@ -145,7 +145,10 @@ func newRelayTestTransport(t *testing.T, cfg transport.Config, relay *lossyRelay
 	return tr
 }
 
-func TestDeliveryTrackJudgesABucketOnceALaterOneIsAnswered(t *testing.T) {
+// TestDeliveryTrackJudgesABucketOnceOneAfterTheNextIsAnswered: a frame that
+// waits for the repair of a packet is answered after the ones that passed it,
+// so an answer for the next bucket does not close this one.
+func TestDeliveryTrackJudgesABucketOnceOneAfterTheNextIsAnswered(t *testing.T) {
 	var track deliveryTrack
 	const at = 10_000 // ms, bucket 41
 	bucket := int64(at/deliveryBucketMs + 1)
@@ -153,24 +156,25 @@ func TestDeliveryTrackJudgesABucketOnceALaterOneIsAnswered(t *testing.T) {
 		track.count(at+i, 1, 0, 0)
 	}
 	track.count(at+1, 0, 1, 0)
-	track.count(at+7, 0, 1, 0)
-	if pushes, acks, _ := track.take(0); pushes != 0 || acks != 0 {
-		t.Fatalf("take = %d pushes, %d acks before a later bucket was answered, want none judged", pushes, acks)
-	}
 	track.count(at+deliveryBucketMs, 1, 0, 0)
 	track.count(at+deliveryBucketMs, 0, 1, 0)
+	if pushes, acks, _ := track.take(0); pushes != 0 || acks != 0 {
+		t.Fatalf("take = %d pushes, %d acks with only the next bucket answered, want none judged", pushes, acks)
+	}
+	track.count(at+7, 0, 1, 0)                   // the repaired frame's
 	track.count(at-20*deliveryBucketMs, 0, 1, 0) // an answer to a push no longer counted
+	track.count(at+2*deliveryBucketMs, 0, 1, 0)
 	if pushes, acks, _ := track.take(0); pushes != 8 || acks != 2 {
 		t.Fatalf("take = %d pushes, %d acks; want the first bucket's 8 and 2", pushes, acks)
 	}
 	track.count(at+2, 0, 1, 0) // late, for a bucket already judged
-	track.count(at+2*deliveryBucketMs, 0, 1, 0)
+	track.count(at+3*deliveryBucketMs, 0, 1, 0)
 	if pushes, acks, _ := track.take(0); pushes != 1 || acks != 1 {
 		t.Fatalf("take = %d pushes, %d acks; want the next bucket's 1 and 1 and no late answer", pushes, acks)
 	}
-	track.count(at+3*deliveryBucketMs, 5, 5, 0)
-	track.count(at+4*deliveryBucketMs, 0, 1, 0)
-	if pushes, acks, _ := track.take(bucket + 4); pushes != 0 || acks != 0 {
+	track.count(at+4*deliveryBucketMs, 5, 5, 0)
+	track.count(at+6*deliveryBucketMs, 0, 1, 0)
+	if pushes, acks, _ := track.take(bucket + 5); pushes != 0 || acks != 0 {
 		t.Fatalf("take = %d pushes, %d acks from before from, want them cleared, not counted", pushes, acks)
 	}
 }
@@ -195,7 +199,7 @@ func TestFrameCapShrinksOnLossAndGrowsBackWhenClean(t *testing.T) {
 				track.count(ts, 0, 1, 0)
 			}
 		}
-		track.count(ts+deliveryBucketMs, 0, 1, 0)
+		track.count(ts+2*deliveryBucketMs, 0, 1, 0)
 		share, verdict := f.judge(&track, 64)
 		return share, verdict == verdictFrames
 	}
@@ -276,7 +280,7 @@ func judgedShare(readings, answered int) []capVerdict {
 				track.count(ts, 0, 1, 0)
 			}
 		}
-		track.count(ts+deliveryBucketMs, 0, 1, 0)
+		track.count(ts+2*deliveryBucketMs, 0, 1, 0)
 		_, verdict := f.judge(&track, 64)
 		verdicts = append(verdicts, verdict)
 	}
@@ -321,7 +325,7 @@ func TestFrameCapHandsTheRateToPaceWhenShrinksBuyNothing(t *testing.T) {
 				track.count(ts, 0, 1, 0)
 			}
 		}
-		track.count(ts+deliveryBucketMs, 0, 1, 0)
+		track.count(ts+2*deliveryBucketMs, 0, 1, 0)
 		_, verdict := f.judge(&track, 64)
 		return verdict
 	}
@@ -361,7 +365,7 @@ func TestFrameCapKeepsItsFramesOnAChancyPath(t *testing.T) {
 				track.count(ts, 0, 1, 0)
 			}
 		}
-		track.count(ts+deliveryBucketMs, 0, 1, 0)
+		track.count(ts+2*deliveryBucketMs, 0, 1, 0)
 		read, verdict := f.judge(&track, 64)
 		if verdict == verdictRate || f.rateKept {
 			t.Fatalf("a chancy path handed its rate to pace at share %.2f", read)
@@ -461,9 +465,9 @@ func TestDeliveryTrackJudgesTheWrappedBucketsInOrder(t *testing.T) {
 	before := uint32(math.MaxUint32 - 100)
 	track.count(before, 1, 0, 1) // a push, answered, just before the wrap
 	track.count(before, 0, 1, 0)
-	track.count(50, 1, 0, 1) // a push after it, answered
-	track.count(50, 0, 1, 0)
-	track.count(300, 1, 0, 1) // and one still on its way
+	track.count(50, 1, 0, 1)  // a push after it, its answer still on its way
+	track.count(300, 1, 0, 1) // and one that is answered already
+	track.count(300, 0, 1, 0)
 	pushes, acks, _ := track.take(0)
 	if pushes != 1 || acks != 1 {
 		t.Fatalf("take = %d pushes, %d acks across the wrap, want the one bucket answered before it: "+

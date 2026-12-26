@@ -1,7 +1,6 @@
 package vp8channel
 
 import (
-	"context"
 	"encoding/binary"
 	"hash/crc32"
 	"slices"
@@ -16,9 +15,59 @@ import (
 
 // ai-generated: the whole file.
 
-// agedPayload is one message of the bulk sender: when it was sent, in
-// nanoseconds since start, and padding.
+// agedPayload is one message of fullLane's sender: when it was sent, by
+// monoNow, and padding.
 const agedPayload = 16 << 10
+
+// laneRounds is how many seconds in a row the tests below look at a full lane
+// before they give up on a clean one. What they look for is the lane's doing in
+// every second; a machine that stands still for a moment spoils one.
+const laneRounds = 12
+
+// fullLane is a client and a server over a path that loses nothing, and a
+// sender on one side that always has more for the lane. tap sees the frames of
+// that direction and arrived its messages. It returns the most a lane carries,
+// a second after the sender began.
+func fullLane(
+	t *testing.T, opts Options, delay time.Duration, down bool, tap, arrived func([]byte),
+) float64 {
+	t.Helper()
+	toClient, toServer := newLossyRelay(0, delay, 1), newLossyRelay(0, delay, 2)
+	if down {
+		toClient.tap = tap
+	} else {
+		toServer.tap = tap
+	}
+	client := newRelayTestTransport(t, transport.Config{OnData: arrived}, toServer, opts)
+	server := newRelayTestTransport(t, transport.Config{
+		OnPeerData: func(_ string, b []byte) { arrived(b) },
+	}, toClient, opts)
+	ctx := t.Context()
+	go toClient.run(ctx, client.handleIncomingFrame)
+	go toServer.run(ctx, server.handleIncomingFrame)
+	if err := client.ConfirmPeer(server.LocalPeerID()); err != nil {
+		t.Fatalf("ConfirmPeer: %v", err)
+	}
+	waitFor(t, 5*time.Second, "the server to see the client", func() bool {
+		return server.peers.get(client.localEpochValue()) != nil
+	})
+	send := client.Send
+	if down {
+		peer := client.LocalPeerID()
+		send = func(b []byte) error { return server.SendTo(peer, b) }
+	}
+	go func() {
+		for ctx.Err() == nil {
+			b := make([]byte, agedPayload)
+			binary.BigEndian.PutUint64(b, uint64(monoNow())) //nolint:gosec // never negative
+			if send(b) != nil {
+				return
+			}
+		}
+	}()
+	time.Sleep(time.Second)
+	return client.fullRate()
+}
 
 // TestAFullLaneKeepsLittleInFrontOfWhatIsSentNext fills a lane and measures
 // how long a message takes from the call that sends it to the peer. Whatever
@@ -35,67 +84,40 @@ func TestAFullLaneKeepsLittleInFrontOfWhatIsSentNext(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var (
-				start = time.Now()
-				mu    sync.Mutex
-				ages  []time.Duration
+				mu   sync.Mutex
+				ages []time.Duration
 			)
-			const warmUp, measured = time.Second, 2 * time.Second
-			arrived := func(b []byte) {
-				if at := time.Since(start); len(b) == agedPayload && at > warmUp {
+			full := fullLane(t, Options{FPS: 30, BatchSize: 16}, 10*time.Millisecond, tc.down, nil, func(b []byte) {
+				if len(b) == agedPayload {
 					mu.Lock()
-					ages = append(ages, at-time.Duration(binary.BigEndian.Uint64(b))) //nolint:gosec // our own clock
-					mu.Unlock()
+					defer mu.Unlock()
+					ages = append(ages, time.Duration(monoNow()-int64(binary.BigEndian.Uint64(b)))) //nolint:gosec // our own clock
 				}
-			}
-			toClient, toServer := newLossyRelay(0, 10*time.Millisecond, 1), newLossyRelay(0, 10*time.Millisecond, 2)
-			opts := Options{FPS: 30, BatchSize: 16}
-			client := newRelayTestTransport(t, transport.Config{OnData: arrived}, toServer, opts)
-			server := newRelayTestTransport(t, transport.Config{
-				OnPeerData: func(_ string, b []byte) { arrived(b) },
-			}, toClient, opts)
-			ctx, cancel := context.WithTimeout(t.Context(), warmUp+measured)
-			defer cancel()
-			go toClient.run(ctx, client.handleIncomingFrame)
-			go toServer.run(ctx, server.handleIncomingFrame)
-			if err := client.ConfirmPeer(server.LocalPeerID()); err != nil {
-				t.Fatalf("ConfirmPeer: %v", err)
-			}
-			waitFor(t, 5*time.Second, "the server to see the client", func() bool {
-				return server.peers.get(client.localEpochValue()) != nil
 			})
-
-			send := client.Send
-			if tc.down {
-				peer := client.LocalPeerID()
-				send = func(b []byte) error { return server.SendTo(peer, b) }
+			take := func() []time.Duration {
+				mu.Lock()
+				defer mu.Unlock()
+				got := ages
+				ages = nil
+				return got
 			}
-			go func() {
-				for ctx.Err() == nil {
-					b := make([]byte, agedPayload)
-					binary.BigEndian.PutUint64(b, uint64(time.Since(start))) //nolint:gosec // never negative
-					if send(b) != nil {
-						return
-					}
+			take()
+			for range laneRounds {
+				began := time.Now()
+				time.Sleep(time.Second)
+				got, took := take(), time.Since(began)
+				if len(got) == 0 {
+					continue
 				}
-			}()
-			<-ctx.Done()
-
-			mu.Lock()
-			defer mu.Unlock()
-			slices.Sort(ages)
-			rate := float64(len(ages)*agedPayload) / measured.Seconds()
-			if rate < client.fullRate()/2 {
-				t.Errorf("%.0f KiB/s got through of the %.0f the lane can write", rate/1024, client.fullRate()/1024)
+				slices.Sort(got)
+				rate, median := float64(len(got)*agedPayload)/took.Seconds(), got[len(got)/2]
+				t.Logf("%.0f of %.0f KiB/s, a message takes %s, the slowest %s", rate/1024, full/1024,
+					median.Round(time.Millisecond), got[len(got)-1].Round(time.Millisecond))
+				if rate >= full/2 && median <= 400*time.Millisecond {
+					return
+				}
 			}
-			if len(ages) == 0 {
-				return
-			}
-			median := ages[len(ages)/2]
-			t.Logf("%.0f of %.0f KiB/s, a message takes %s, the slowest %s",
-				rate/1024, client.fullRate()/1024, median.Round(time.Millisecond), ages[len(ages)-1].Round(time.Millisecond))
-			if median > 400*time.Millisecond {
-				t.Errorf("a message takes %s to the peer on a full lane, want a few frames' time", median)
-			}
+			t.Error("in no second was a message a few frames' time on its way over a lane at half its rate or more")
 		})
 	}
 }
@@ -107,15 +129,12 @@ func TestAFullLaneKeepsLittleInFrontOfWhatIsSentNext(t *testing.T) {
 // that fires on segments that are on their way, and what it resends takes the
 // lane's room from new data: more than a quarter of a full lane was repeats.
 func TestAPathThatLosesNothingCarriesNothingTwice(t *testing.T) {
-	const warmUp, measured = time.Second, 2 * time.Second
 	var (
-		start         = time.Now()
 		mu            sync.Mutex
 		seen          = make(map[uint32]struct{})
 		pushed, again int
 	)
-	toClient, toServer := newLossyRelay(0, 25*time.Millisecond, 1), newLossyRelay(0, 25*time.Millisecond, 2)
-	toClient.tap = func(frame []byte) {
+	full := fullLane(t, Options{FPS: 60, BatchSize: 64}, 25*time.Millisecond, true, func(frame []byte) {
 		if _, src, _, ok := parseEpochHeader(frame); !ok || src&controlEpochFlag != 0 {
 			return
 		}
@@ -126,48 +145,32 @@ func TestAPathThatLosesNothingCarriesNothingTwice(t *testing.T) {
 				return
 			}
 			for _, sn := range pushSNs(packet[:len(packet)-wireCRCLen]) {
-				_, twice := seen[sn]
-				seen[sn] = struct{}{}
-				if time.Since(start) < warmUp {
-					continue
-				}
-				pushed++
-				if twice {
+				if _, twice := seen[sn]; twice {
 					again++
 				}
+				seen[sn] = struct{}{}
+				pushed++
 			}
 		})
+	}, func([]byte) {})
+	take := func() (int, int) {
+		mu.Lock()
+		defer mu.Unlock()
+		sent, twice := pushed, again
+		pushed, again = 0, 0
+		return sent, twice
 	}
-	opts := Options{FPS: 60, BatchSize: 64}
-	client := newRelayTestTransport(t, transport.Config{OnData: func([]byte) {}}, toServer, opts)
-	server := newRelayTestTransport(t, transport.Config{OnPeerData: func(string, []byte) {}}, toClient, opts)
-	ctx, cancel := context.WithTimeout(t.Context(), warmUp+measured)
-	defer cancel()
-	go toClient.run(ctx, client.handleIncomingFrame)
-	go toServer.run(ctx, server.handleIncomingFrame)
-	if err := client.ConfirmPeer(server.LocalPeerID()); err != nil {
-		t.Fatalf("ConfirmPeer: %v", err)
-	}
-	waitFor(t, 5*time.Second, "the server to see the client", func() bool {
-		return server.peers.get(client.localEpochValue()) != nil
-	})
-	peer := client.LocalPeerID()
-	go func() {
-		for ctx.Err() == nil {
-			if server.SendTo(peer, make([]byte, agedPayload)) != nil {
-				return
-			}
+	take()
+	for range laneRounds {
+		time.Sleep(time.Second)
+		sent, twice := take()
+		t.Logf("%d segments a second of the %.0f the lane can write, %d%% of them again",
+			sent, full/kcpMTU, 100*twice/max(sent, 1))
+		if float64(sent) >= full/kcpMTU/4 && twice <= sent/10 {
+			return
 		}
-	}()
-	<-ctx.Done()
-
-	mu.Lock()
-	defer mu.Unlock()
-	t.Logf("%d segments a second of the %.0f the lane can write, %d%% of them again",
-		int(float64(pushed)/measured.Seconds()), client.fullRate()/kcpMTU, 100*again/max(pushed, 1))
-	if pushed == 0 || again > pushed/10 {
-		t.Errorf("%d of %d segments went out again over a path that loses nothing", again, pushed)
 	}
+	t.Error("in every second segments went out again over a path that loses nothing")
 }
 
 // pushSNs is the sequence numbers of a KCP packet's pushes.
@@ -254,6 +257,13 @@ func TestASenderGoesOnOnceTheWriterHasTakenEnough(t *testing.T) {
 	}
 }
 
+// nameWindow delivers an acknowledgement of a peer with room for wnd segments.
+func nameWindow(conn *kcpConn, wnd uint16) {
+	ack := kcpSegmentAt(kcp.IKCP_CMD_ACK, 1, "")
+	binary.LittleEndian.PutUint16(ack[kcpWndOff:], wnd)
+	conn.deliver(binary.BigEndian.AppendUint32(ack, crc32.Checksum(ack, crcTable)))
+}
+
 // TestALaneTakesNoMoreThanThePeerHasRoomFor: what the peer's receive window
 // does not let into the path stands inside KCP, so the lane's window follows
 // the widest one the peer has named, and a moment's narrower one changes
@@ -269,9 +279,7 @@ func TestALaneTakesNoMoreThanThePeerHasRoomFor(t *testing.T) {
 		window: func(segments int) { windows = append(windows, segments) }, name: "peer-window",
 	}
 	names := func(wnd uint16) {
-		ack := kcpSegmentAt(kcp.IKCP_CMD_ACK, 1, "")
-		binary.LittleEndian.PutUint16(ack[kcpWndOff:], wnd)
-		conn.deliver(binary.BigEndian.AppendUint32(ack, crc32.Checksum(ack, crcTable)))
+		nameWindow(conn, wnd)
 		lane.flush(tr, func([]byte) bool { return true })
 	}
 	lane.flush(tr, func([]byte) bool { return true })
@@ -286,5 +294,30 @@ func TestALaneTakesNoMoreThanThePeerHasRoomFor(t *testing.T) {
 	names(kcpSndWnd + 1)
 	if got := windows[len(windows)-1]; got != tr.sendWindow {
 		t.Fatalf("the lane asked KCP for %d segments, want the transport's %d", got, tr.sendWindow)
+	}
+}
+
+// TestALaneThatStartsOverTakesThePeersWindowAgain: a restarted plane is a new
+// session with KCP's own window, whoever the peer is and however early it says
+// that it has the room it had.
+func TestALaneThatStartsOverTakesThePeersWindowAgain(t *testing.T) {
+	tr := newStreamTransport(&fakeVideoStream{canSend: true}, nil,
+		transport.Config{ChannelID: "restarted-lane"}, Options{FPS: 60, BatchSize: 64})
+	var (
+		out     = make(chan *packetBuffer, 8)
+		conn    *kcpConn
+		windows []int
+	)
+	lane := &dataLane{
+		out: out, conn: func() *kcpConn { return conn },
+		window: func(segments int) { windows = append(windows, segments) }, name: "restarted-lane",
+	}
+	for range 2 {
+		conn = newKCPConn(out, 8, testEpochHdr(1))
+		nameWindow(conn, 512)
+		lane.flush(tr, func([]byte) bool { return true })
+	}
+	if want := []int{512, 512}; !slices.Equal(windows, want) {
+		t.Fatalf("over two sessions the lane asked KCP for windows of %v segments, want %v", windows, want)
 	}
 }

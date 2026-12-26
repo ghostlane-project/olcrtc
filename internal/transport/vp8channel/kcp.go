@@ -114,9 +114,15 @@ const (
 	// and leaves the interval alone to cover that. At 5 ms, which kcp-go takes
 	// for 10, the timer fired on segments that were on their way: 28% of what
 	// a full lane carried went out a second time, 19.6 Mbit/s of the 28 it
-	// writes. It is also the longest KCP goes without looking at its queues,
-	// and nothing waits for that: a write and an acknowledgement flush at
-	// once, and a timeout due sooner is looked at when it is due.
+	// writes. What pays for it is what only the timer brings back, the last
+	// segments of a burst and one whose repeat was lost too: they come up to
+	// 90 ms later.
+	//
+	// It is also the longest KCP goes without looking at its queues. A write
+	// and an acknowledgement flush at once, and a timeout due sooner is looked
+	// at when it is due, so what is left to that is a window that opens: the
+	// sender's own, once, when the peer has named its first, and the peer's
+	// after it was full.
 	kcpInterval = 100
 
 	// Length prefix for our message framing on top of KCP stream mode.

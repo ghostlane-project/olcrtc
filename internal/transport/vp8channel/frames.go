@@ -100,9 +100,12 @@ func (c *stampClock) unwrap(ts uint32) int64 {
 // the packet's last push: an acknowledgement echoes it. A conn acknowledges
 // every packet it receives on its own (SetACKNoDelay), always including the
 // packet's last push, so the second count over the first is the share of
-// packets that got through and back. Pushes go out, and acknowledgements
-// come back, in timestamp order, so once one for a later bucket is back,
-// an earlier bucket has all it is going to get, whatever the round trip.
+// packets that got through and back. Pushes go out in timestamp order and
+// acknowledgements come back nearly so: a frame that waits for the repair of
+// a packet is answered after the ones that passed it (reorderBuffer), by as
+// much as a gap is held open. So once an acknowledgement is back for the
+// bucket after the next, a bucket has all it is going to get, whatever the
+// round trip.
 type deliveryTrack struct {
 	mu        sync.Mutex
 	clock     stampClock
@@ -140,16 +143,16 @@ func (t *deliveryTrack) count(ts uint32, pushes, acks, frames int) int64 {
 	return id
 }
 
-// take clears the buckets from before the newest acknowledged one, which
-// have all they are going to get, and returns the pushes and
-// acknowledgements of those from the bucket id from on.
+// take clears the buckets that have all they are going to get, those from
+// before the one in front of the newest acknowledged, and returns the pushes
+// and acknowledgements of those from the bucket id from on.
 func (t *deliveryTrack) take(from int64) (int, int, int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	pushes, acks, frames, before := 0, 0, 0, t.newestAck
-	if before == 0 {
+	if t.newestAck == 0 {
 		return 0, 0, 0
 	}
+	pushes, acks, frames, before := 0, 0, 0, t.newestAck-1
 	for i := range t.buckets {
 		b := &t.buckets[i]
 		if b.id == 0 || b.id >= before {
@@ -254,8 +257,8 @@ const (
 	verdictRateCut
 )
 
-// judge weighs what came back of the packets pushed before the newest one
-// acknowledged, and changes the cap when there is enough of it: while two
+// judge weighs what came back of the packets whose answers are all in
+// (deliveryTrack), and changes the cap when there is enough of it: while two
 // judgements in a row read under lossyShare, down to what should bring back
 // aimShare, at most half of it; otherwise a quarter up every
 // frameGrowBuckets, to full, the packets a sample holds, which lifts it. A

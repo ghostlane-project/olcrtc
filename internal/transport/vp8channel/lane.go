@@ -215,6 +215,7 @@ func (l *dataLane) watch(p *streamTransport, now int64) bool {
 			l.seen.hold(0)
 		}
 		l.seen, l.pushSince, l.darkSince, l.pace, l.frames = conn, 0, 0, pace{}, frameCap{}
+		l.peerWindow = 0 // a session starts at KCP's own until its peer has named one
 	}
 	if conn == nil {
 		return false
