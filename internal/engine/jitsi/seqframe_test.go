@@ -531,7 +531,17 @@ func TestALostResetIsSentAgainAndTheClientStillReconnects(t *testing.T) {
 	waitUntil(t, 2*time.Second, "the server never learned the client", func() bool {
 		return srv.echoerEpoch("endpoint-cli") != 0
 	})
-	sendFrames(t, cli.Send, 1, 12)
+	// Four frames wait in line, so the last of these can find the client
+	// already starting over, which is what the test waits for.
+	for seq := uint64(1); seq < 12; seq++ {
+		err := cli.Send(relayFrame(seq))
+		if errors.Is(err, ErrBridgeNotReady) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("send %d: %v", seq, err)
+		}
+	}
 	waitUntil(t, 5*time.Second, "the client never reconnected after its first reset was lost", func() bool {
 		return reconnectQueued(cli)
 	})

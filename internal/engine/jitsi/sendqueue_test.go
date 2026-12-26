@@ -70,6 +70,29 @@ func TestAWaitingSendReturnsWhenTheSessionCloses(t *testing.T) {
 	}
 }
 
+// TestLittleStandsInFrontOfTheNextFrame offers a peer more than it takes and
+// counts what the engine accepted: all of that goes out before anything sent
+// later, a page's first bytes too. It has to stay well under what the relay
+// may hold, or the line is this queue's and not the relay's.
+func TestLittleStandsInFrontOfTheNextFrame(t *testing.T) {
+	const frame = 12 << 10 // what the datachannel transport sends at most
+	s := newQueuedSession(t)
+	var accepted atomic.Int64
+	go func() {
+		for s.SendTo("peer-a", make([]byte, frame)) == nil {
+			accepted.Add(frame)
+		}
+	}()
+	waitFor(t, "the sender never filled the queue", func() bool {
+		before := accepted.Load()
+		time.Sleep(50 * time.Millisecond)
+		return before > 0 && accepted.Load() == before
+	})
+	if got := accepted.Load(); got > relayWindow/2 {
+		t.Fatalf("%d KiB stand in front of the next frame, beside the %d KiB the relay may hold", got>>10, relayWindow>>10)
+	}
+}
+
 func TestAFullQueueForOnePeerDoesNotHoldAnother(t *testing.T) {
 	s := newQueuedSession(t)
 	for i := range defaultSendQueueSize {
