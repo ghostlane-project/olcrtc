@@ -29,9 +29,10 @@ const (
 	// ai-generated: nackInterval and nackTries.
 	nackInterval = 30 * time.Millisecond
 	// nackTries is how many times one packet is asked for. pion asks every
-	// interval whether or not an answer can be back yet, so this is what
-	// bounds the copies a relay that answers every time sends; the asks of a
-	// lost request are what the others are for.
+	// interval whether or not an answer can be back yet, and never hears of
+	// one that comes over RTX: every try is made there. So this is what bounds
+	// the copies a relay that answers each of them sends, and the tries after
+	// the first are for a request or a repair that was lost itself.
 	nackTries = 5
 	// srtpReplayWindow is how many packets late a packet may come. pion's
 	// default is 64, and a relay that has no RTX sends a repair under the

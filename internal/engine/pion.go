@@ -44,7 +44,8 @@ func UsesProtectedNet(resolver protect.Lookup) bool {
 	return protect.HasProtector() || resolver != nil || runtime.GOOS == "android"
 }
 
-// NewPionSettings prepares protected networking and per-engine pion settings.
+// NewPionSettings prepares protected networking and per-engine pion settings:
+// a hook, never nil, for the engine's own SettingEngine or an SDK's.
 func NewPionSettings(opts PionSettingsOptions) (PionSettings, error) {
 	if err := ValidateDTLSProfile(opts.DTLSProfile); err != nil {
 		return nil, err
@@ -57,23 +58,13 @@ func NewPionSettings(opts PionSettingsOptions) (PionSettings, error) {
 			return nil, fmt.Errorf("protected net: %w", err)
 		}
 	}
-	// ai-generated (net.ice_local_ip): the LocalIP term; a local IP alone
-	// needs the hook that sets the ICE filter.
-	if opts.LoggerFactory == nil && !opts.IPv4Only && !opts.LocalIP.IsValid() && protectedNet == nil {
-		// A chosen DTLS profile still has to reach SDK-owned settings, so only
-		// the stock profile keeps the nil hook.
-		if opts.DTLSProfile == "" || opts.DTLSProfile == DTLSProfileOff {
-			return nil, nil //nolint:nilnil // nil hook preserves SDK-owned pion settings
-		}
-		return dtlsOnlySettings(opts.DTLSProfile), nil
-	}
-
 	return networkSettings(opts, protectedNet), nil
 }
 
-// networkSettings is the settings hook for a request that reached the
-// partial path: base options, the DTLS profile, and the protected net when
-// one was built.
+// networkSettings is the settings hook: what every engine's connections need
+// against late repairs, the options asked for, the DTLS profile, and the
+// protected net when one was built. What nobody asked for stays as an SDK that
+// owns its settings has it.
 func networkSettings(opts PionSettingsOptions, protectedNet *protect.ProtectedNet) func(*webrtc.SettingEngine) {
 	return func(settings *webrtc.SettingEngine) {
 		settings.SetSRTPReplayProtectionWindow(srtpReplayWindow)
@@ -100,12 +91,6 @@ func networkSettings(opts PionSettingsOptions, protectedNet *protect.ProtectedNe
 			settings.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 		}
 	}
-}
-
-// dtlsOnlySettings is the settings hook for a profile that must reach
-// SDK-owned pion settings with nothing else requested.
-func dtlsOnlySettings(profile DTLSProfile) func(*webrtc.SettingEngine) {
-	return func(settings *webrtc.SettingEngine) { applyDTLS(settings, profile) }
 }
 
 // applyDTLS installs a profile whose validation already succeeded; a failure
