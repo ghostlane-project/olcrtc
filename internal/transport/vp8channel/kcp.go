@@ -105,6 +105,20 @@ const (
 	kcpConstrainedSndWnd = 512
 	kcpConstrainedRcvWnd = 512
 
+	// kcpInterval, in milliseconds, is two things to kcp-go. It is the least it
+	// adds to the smoothed round trip before it takes a segment for lost
+	// (rto = srtt + max(interval, 4*rttvar)), which is what it is set for. A
+	// lane writes and answers once a frame, 17 to 33 ms apart, so on a path
+	// that loses nothing an answer is routinely two frames later than the one
+	// before it, while the variance of a full lane's round trips goes to zero
+	// and leaves the interval alone to cover that. At 5 ms, which kcp-go takes
+	// for 10, the timer fired on segments that were on their way: 28% of what
+	// a full lane carried went out a second time, 19.6 Mbit/s of the 28 it
+	// writes. It is also the longest KCP goes without looking at its queues,
+	// and nothing waits for that: a write and an acknowledgement flush at
+	// once, and a timeout due sooner is looked at when it is due.
+	kcpInterval = 100
+
 	// Length prefix for our message framing on top of KCP stream mode.
 	// We use stream mode because UDPSession.Write fragments messages > MSS
 	// outside of kcp.Send, which destroys the frg field that message mode
@@ -151,24 +165,31 @@ func startKCPAcks(
 ) (*kcpRuntime, error) {
 	c := newKCPConn(out, inboundQueueSizeFor(), epochHdr)
 	c.acks = acks
-
 	sess, err := kcp.NewConn3(kcpConvID, fakeUDPAddr(), nil, 0, 0, c)
 	if err != nil {
 		_ = c.Close()
 		return nil, fmt.Errorf("kcp new conn: %w", err)
 	}
 
-	// nodelay=1, interval=5ms, fast resend=2, congestion control OFF (nc=1).
-	// The frame ticker already paces emission at the VP8 frame cadence, so the
-	// 5ms KCP tick just keeps scheduling latency low; a slower tick only adds
-	// dead time before retransmits and ACKs. nc=1 disables KCP's loss-based
-	// congestion control because the provider is a hard policer, not a fair
-	// queue: with nc=0 the unavoidable ~4% drops collapsed cwnd and starved
-	// the wire. With nc=1 KCP keeps the window full and retransmits the few
-	// losses, letting throughput reach the SFU's real ceiling.
-	sess.SetNoDelay(1, 5, 2, 1)
+	// nodelay=1, fast resend=2, congestion control OFF (nc=1). nc=1 disables
+	// KCP's loss-based congestion control because the provider is a hard
+	// policer, not a fair queue: with nc=0 the unavoidable ~4% drops collapsed
+	// cwnd and starved the wire. With nc=1 KCP keeps the window full and
+	// retransmits the few losses, letting throughput reach the SFU's real
+	// ceiling.
+	sess.SetNoDelay(1, kcpInterval, 2, 1)
 	if sndWnd <= 0 {
 		sndWnd = kcpSendWindow(false)
+	}
+	if acks != nil {
+		// ai-generated: a data lane widens its window once the peer has named
+		// its own, and says at its every tick how much may wait for it (lane.go,
+		// resize and tookPackets). Until then this is what KCP puts in flight
+		// and one message what may wait: with the whole window open from the
+		// start, whoever sent first had two seconds in line before the lane
+		// had looked.
+		sndWnd = min(sndWnd, kcp.IKCP_WND_RCV)
+		c.maxUnsent.Store(1)
 	}
 	sess.SetWindowSize(sndWnd, kcpRcvWindow())
 	sess.SetMtu(kcpMTU)
@@ -249,6 +270,11 @@ func (r *kcpRuntime) send(msg []byte) error {
 	binary.BigEndian.PutUint32(buf[:kcpLenPrefix], uint32(len(msg))) //nolint:gosec,lll // G115: bounded conversion verified by surrounding logic
 	copy(buf[kcpLenPrefix:], msg)
 
+	// ai-generated: the wait for the writer; the window alone let two seconds
+	// of data in ahead of it.
+	if err := r.conn.awaitWriter(); err != nil {
+		return fmt.Errorf("kcp write framed message: %w", err)
+	}
 	if _, err := r.sess.Write(buf); err != nil {
 		return fmt.Errorf("kcp write framed message: %w", err)
 	}

@@ -47,10 +47,16 @@ const (
 	// minCapWindow is the fewest segments a capped lane lets KCP keep in
 	// flight.
 	minCapWindow = 32
+	// unsentTicks is how many of its own ticks of data a lane keeps queued:
+	// the one it writes next and one more, so a sender woken after a tick has
+	// a whole interval to refill the queue before the writer could miss it.
+	// Anything beyond that is only delay in front of what comes after it.
+	unsentTicks = 2
 
 	// The KCP segment header as kcp-go lays it out: conv, cmd, frg, wnd,
 	// ts, sn, una, len, little-endian.
 	kcpCmdOff = 4
+	kcpWndOff = 6
 	kcpLenOff = 20
 )
 
@@ -89,6 +95,8 @@ type dataLane struct {
 	// seen is the conn the state below refers to: a restarted plane is a
 	// new session, not an unanswered or capped old one.
 	seen *kcpConn
+	// peerWindow is the peer's receive window as resize last heard of it.
+	peerWindow int
 	// pushSince is when the oldest push with no acknowledgement arriving
 	// after it went out, zero when there is none.
 	pushSince int64
@@ -142,8 +150,23 @@ func (l *dataLane) flush(p *streamTransport, write func([]byte) bool) bool {
 			logger.Infof("vp8channel: %s: %d%% answered over the pace - cut to what is delivered: at most %d KiB/s",
 				l.name, int(share*100), int(l.pace.rate)>>10)
 		}
+		if window := int(l.seen.peerWindow.Load()); window != l.peerWindow {
+			l.peerWindow = window
+			l.resize(p)
+		}
+		l.seen.tookPackets(unsentTicks * l.tickPackets(p))
 	}
 	return sent || acked
+}
+
+// tickPackets is how many packets the lane writes a tick at the lower of its
+// caps, at least one.
+func (l *dataLane) tickPackets(p *streamTransport) int {
+	packets := cmp.Or(l.frames.limit, p.fullPackets())
+	if l.pace.rate > 0 {
+		packets = min(packets, int(l.pace.rate*p.frameInterval.Seconds())/kcpMTU)
+	}
+	return max(packets, 1)
 }
 
 // frameNote says what the frame cap is now, for the log.
@@ -239,11 +262,17 @@ func (l *dataLane) settle(p *streamTransport, now int64) {
 // lower of its caps, or back to the transport's own window without one. That
 // window, which the publish limiter cuts for a paced writer (olcrtc#26), is
 // the ceiling: a lane only ever asks for less than the transport runs with.
+//
+// The peer's receive window is another. KCP takes as much as its own window
+// says and puts in flight no more than the peer's; the rest, 3584 segments of
+// 4096 for a phone, stood inside KCP where neither smux nor the lane sees it,
+// 1.6 s in front of every new stream on a path long enough to fill the peer's.
+// Until the peer has named it KCP takes it for IKCP_WND_RCV.
 func (l *dataLane) resize(p *streamTransport) {
 	if l.window == nil {
 		return
 	}
-	segments := p.sendWindow
+	segments := min(p.sendWindow, cmp.Or(l.peerWindow, kcp.IKCP_WND_RCV))
 	rate := l.pace.rate
 	if l.frames.limit > 0 {
 		frameRate := float64(l.frames.limit*kcpMTU) * float64(time.Second) / float64(p.frameInterval)
