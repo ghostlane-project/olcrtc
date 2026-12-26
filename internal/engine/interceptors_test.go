@@ -17,14 +17,12 @@ import (
 func TestConstrainedProfileShrinksTheNackResponder(t *testing.T) {
 	t.Cleanup(hostprofile.ResetForTest)
 	hostprofile.ResetForTest()
-	if opts := DefaultInterceptorOptions(); opts != nil {
-		t.Fatalf("the server profile passed %d interceptor options, want pion's defaults", len(opts))
-	}
-
+	server := len(DefaultInterceptorOptions())
 	hostprofile.UseConstrainedBuffers()
 	opts := DefaultInterceptorOptions()
-	if len(opts) == 0 {
-		t.Fatal("the constrained profile passed no interceptor options")
+	if len(opts) != server+1 {
+		t.Fatalf("%d interceptor options on the constrained profile and %d on a server, want the responder's more",
+			len(opts), server)
 	}
 	factory, err := nack.NewResponderInterceptor(nack.ResponderSize(constrainedNackResponderSize))
 	if err != nil {

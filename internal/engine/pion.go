@@ -76,6 +76,7 @@ func NewPionSettings(opts PionSettingsOptions) (PionSettings, error) {
 // one was built.
 func networkSettings(opts PionSettingsOptions, protectedNet *protect.ProtectedNet) func(*webrtc.SettingEngine) {
 	return func(settings *webrtc.SettingEngine) {
+		settings.SetSRTPReplayProtectionWindow(srtpReplayWindow)
 		if opts.LoggerFactory != nil {
 			settings.LoggerFactory = opts.LoggerFactory
 		}

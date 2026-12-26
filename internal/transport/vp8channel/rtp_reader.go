@@ -1,6 +1,7 @@
 package vp8channel
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -16,26 +17,24 @@ import (
 // holds while waiting for a gap to fill. Real SFUs reorder within a handful of
 // packets; once this many newer packets pile up behind a hole, the missing
 // sequence is treated as genuinely lost and we advance, so a truly dropped
-// packet cannot stall delivery indefinitely.
+// packet cannot stall delivery indefinitely. A run of packets whose frames
+// were handed on already counts as one (heldPacket).
 const reorderWindow = 256
 
-// reorderHold bounds how long a gap may hold back the packets behind it.
-// The count bound alone is reached in a fraction of a second at full rate,
-// but a stream down to keepalives and probes - an idle peer, or one whose
-// lane is waiting out a dark path - brings a dozen packets a second, and one
-// lost packet held control and data behind it for twenty seconds, long
+// reorderHold bounds how long a gap is kept open for the packet that is
+// missing from it. The count bound alone is reached in a fraction of a second
+// at full rate, but a stream down to keepalives and probes - an idle peer, or
+// one whose lane is waiting out a dark path - brings a dozen packets a second,
+// and one lost packet held control and data behind it for twenty seconds, long
 // enough for the sender to count the path dark (issue #12).
 //
 // It has to outlast a repair, not just reordering: on every provider but
-// Jitsi the engine registers pion's default interceptors, whose generator
-// asks for a lost packet every 100 ms, so a repaired packet lands a NACK
-// interval plus a round trip late. A gap given up sooner than that throws
-// the repair away and loses the frame anyway: modelled at 1000 packets a
-// second in frames of 17, with 95% of losses repaired, a 100 ms hold put
-// frames through 93.9% of the time against 99.2% for the count bound at 1%
-// loss and a 40 ms round trip, and 89.4% against 98.3% at 2%. Three hundred
-// covers the generator's interval and a round trip of 100 ms with room to
-// spare, and still ends the twenty-second holds it was added for.
+// Jitsi the engine asks for a lost packet every nackInterval (package
+// engine), so a repaired packet lands that and a round trip late. A gap given
+// up sooner than that throws the repair away and loses the frame anyway.
+// Three hundred covers it and a round trip of 200 ms with room to spare, and
+// still ends the twenty-second holds it was added for. What is whole behind
+// the gap does not wait for it (passOn).
 //
 // ai-generated: the time bound.
 const reorderHold = 300 * time.Millisecond
@@ -53,6 +52,15 @@ const maxRetainedRTPPayloadCap = 2 * 1024
 // legitimate frame reaches it.
 const maxAssembledFrameSize = 4 * defaultMaxPayloadSize
 
+// maxPassedOnFrame is the longest frame handed on behind a gap: the
+// transport's own with all that is around it. A longer one is another
+// publisher's video, which nothing here waits for.
+const maxPassedOnFrame = defaultMaxPayloadSize + 4*1024
+
+// vp8FlagStart is S in a VP8 payload descriptor's first byte (RFC 7741): the
+// start of a partition, which is where a frame of ours starts.
+const vp8FlagStart = 0x10
+
 // seqLess reports whether RTP sequence a precedes b using wrap-around aware
 // comparison (RFC 1982 serial arithmetic on uint16).
 func seqLess(a, b uint16) bool {
@@ -67,25 +75,52 @@ func seqLess(a, b uint16) bool {
 // loss and discarded whole frames (issue #95: ~80-90% of VP8 frames dropped on
 // a live SFU). Buffering by sequence number and draining in order means only
 // genuine loss produces a gap.
+//
+// Order is owed to the packets of one frame and not to the frames: each one
+// carries whole KCP packets, and KCP puts them in order itself. So a frame
+// that is whole behind a gap is handed on at once, and the gap stays open for
+// the packet it is missing.
+//
+// ai-generated: held as a list, and what is handed on behind a gap. With
+// every frame waiting for the lost one's repair, whatever was in flight came
+// a repair late: more than KCP waits for an answer, so it sent the whole
+// flight again. With one packet in a hundred lost on each side of a
+// laboratory room of 100 ms, 60% of a full lane was sent twice, and it
+// carried 2 Mbit/s of its 28.
 type reorderBuffer struct {
-	pkts    map[uint16]*rtp.Packet
+	// held is what waits behind a gap, in sequence order.
+	held    []heldPacket
 	free    []*rtp.Packet
 	nextSeq uint16
 	started bool
-	// gapSince is when the packets now held started waiting on a gap, zero
-	// while none waits (ai-generated: issue #12).
-	gapSince time.Time
+	// edges says whether a packet opens a frame and whether it ends one; nil
+	// where nothing is handed on behind a gap.
+	edges func(*rtp.Packet) (first, last bool)
+}
+
+// heldPacket is a packet behind a gap or, with no pkt, the place of a run of
+// them that was handed on: what comes for it again is dropped, and the
+// position steps over it once it gets there.
+type heldPacket struct {
+	pkt *rtp.Packet
+	// seq is the first number it stands for and count how many: one for a
+	// packet.
+	seq, count uint16
+	// since is when the gap in front of it was noticed.
+	since time.Time
 }
 
 func newReorderBuffer() *reorderBuffer {
-	return &reorderBuffer{pkts: make(map[uint16]*rtp.Packet, reorderWindow)}
+	return &reorderBuffer{}
 }
 
 // push adds pkt and synchronously delivers packets now available in strict
 // sequence order. The caller reuses its read buffer, so buffered payloads are
 // copied into reorder-owned storage and recycled immediately after deliver
-// returns. deliver must not retain the packet.
-func (b *reorderBuffer) push(pkt *rtp.Packet, deliver func(*rtp.Packet)) {
+// returns. deliver must not retain the packet. The packets of a frame that
+// pkt made whole behind a gap go to ahead, which is not deliver: the frame
+// with the gap may be half built there.
+func (b *reorderBuffer) push(pkt *rtp.Packet, deliver, ahead func(*rtp.Packet)) {
 	if !b.started {
 		b.started = true
 		b.nextSeq = pkt.SequenceNumber
@@ -95,40 +130,128 @@ func (b *reorderBuffer) push(pkt *rtp.Packet, deliver func(*rtp.Packet)) {
 	if seqLess(pkt.SequenceNumber, b.nextSeq) {
 		return
 	}
-	if old := b.pkts[pkt.SequenceNumber]; old != nil {
-		b.recycle(old)
-	}
-	b.pkts[pkt.SequenceNumber] = b.clone(pkt)
-
-	// Holding a full window behind a hole, or holding anything behind it for
-	// longer than reorderHold, means the head sequence is genuinely lost:
-	// skip forward to the oldest buffered packet.
 	now := time.Now()
-	if len(b.pkts) > reorderWindow || (!b.gapSince.IsZero() && now.Sub(b.gapSince) > reorderHold) {
-		b.skipToOldest()
-		b.gapSince = time.Time{}
+	at, ok := b.hold(pkt, now)
+	if !ok {
+		return
+	}
+	if b.edges != nil && at >= 0 && pkt.SequenceNumber != b.nextSeq {
+		b.passOn(at, ahead)
 	}
 	b.drain(deliver)
-	switch {
-	case len(b.pkts) == 0:
-		b.gapSince = time.Time{}
-	case b.gapSince.IsZero():
-		b.gapSince = now
+	// Holding a full window behind a hole, or a hole open for longer than
+	// reorderHold, means its packets are genuinely lost: go on from the
+	// oldest one held.
+	for len(b.held) > 0 && (len(b.held) > reorderWindow || now.Sub(b.held[0].since) > reorderHold) {
+		b.nextSeq = b.held[0].seq
+		b.drain(deliver)
 	}
 }
 
-// drain pops contiguous packets starting at nextSeq.
-func (b *reorderBuffer) drain(deliver func(*rtp.Packet)) {
-	for {
-		pkt, ok := b.pkts[b.nextSeq]
-		if !ok {
-			return
-		}
-		delete(b.pkts, b.nextSeq)
-		b.nextSeq++
-		deliver(pkt)
-		b.recycle(pkt)
+// hold puts a copy of pkt in its place and says where that is; false for a
+// packet that was handed on already. A packet held under the same number
+// gives way to the new one.
+func (b *reorderBuffer) hold(pkt *rtp.Packet, now time.Time) (int, bool) {
+	seq := pkt.SequenceNumber
+	at := len(b.held)
+	for at > 0 && seqLess(seq, b.held[at-1].seq) {
+		at--
 	}
+	if at > 0 && seq-b.held[at-1].seq < b.held[at-1].count {
+		same := &b.held[at-1]
+		if same.pkt == nil {
+			return 0, false
+		}
+		b.recycle(same.pkt)
+		same.pkt = b.clone(pkt)
+		return at - 1, true
+	}
+	h := heldPacket{pkt: b.clone(pkt), seq: seq, count: 1, since: now}
+	if at < len(b.held) {
+		h.since = b.held[at].since // a repair: the gap is as old as it was
+	}
+	b.held = slices.Insert(b.held, at, h)
+	return at, true
+}
+
+// passOn hands on the frame that the packet at `at` made whole, whatever is
+// missing in front of it.
+func (b *reorderBuffer) passOn(at int, ahead func(*rtp.Packet)) {
+	first, last, ok := b.wholeFrame(at)
+	if !ok {
+		return
+	}
+	run := heldPacket{seq: b.held[first].seq, since: b.held[first].since}
+	for _, h := range b.held[first : last+1] {
+		ahead(h.pkt)
+		b.recycle(h.pkt)
+		run.count++
+	}
+	// Runs side by side are one.
+	if first > 0 && b.held[first-1].pkt == nil && b.adjoins(first) {
+		first--
+		run.seq, run.since = b.held[first].seq, b.held[first].since
+		run.count += b.held[first].count
+	}
+	if last+1 < len(b.held) && b.held[last+1].pkt == nil && b.adjoins(last+1) {
+		last++
+		run.count += b.held[last].count
+	}
+	b.held = slices.Replace(b.held, first, last+1, run)
+}
+
+// wholeFrame says from where to where the frame is held that the packet at
+// `at` is of; false while a part of it is missing.
+func (b *reorderBuffer) wholeFrame(at int) (int, int, bool) {
+	first, last := at, at
+	size := len(b.held[at].pkt.Payload)
+	for {
+		if _, ends := b.edges(b.held[last].pkt); ends {
+			break
+		}
+		last++
+		if last == len(b.held) || !b.follows(last) {
+			return 0, 0, false
+		}
+		size += len(b.held[last].pkt.Payload)
+	}
+	for {
+		if opens, _ := b.edges(b.held[first].pkt); opens {
+			break
+		}
+		if first == 0 || !b.follows(first) {
+			return 0, 0, false
+		}
+		first--
+		size += len(b.held[first].pkt.Payload)
+	}
+	return first, last, size <= maxPassedOnFrame
+}
+
+// adjoins reports whether nothing is missing between the one held at i and
+// the one before it.
+func (b *reorderBuffer) adjoins(i int) bool {
+	return b.held[i-1].seq+b.held[i-1].count == b.held[i].seq
+}
+
+// follows reports whether both are packets, one after the other.
+func (b *reorderBuffer) follows(i int) bool {
+	return b.held[i].pkt != nil && b.held[i-1].pkt != nil && b.adjoins(i)
+}
+
+// drain pops what is contiguous from nextSeq on.
+func (b *reorderBuffer) drain(deliver func(*rtp.Packet)) {
+	n := 0
+	for n < len(b.held) && b.held[n].seq == b.nextSeq {
+		h := b.held[n]
+		n++
+		b.nextSeq += h.count
+		if h.pkt != nil {
+			deliver(h.pkt)
+			b.recycle(h.pkt)
+		}
+	}
+	b.held = slices.Delete(b.held, 0, n)
 }
 
 func (b *reorderBuffer) clone(pkt *rtp.Packet) *rtp.Packet {
@@ -159,26 +282,18 @@ func (b *reorderBuffer) recycle(pkt *rtp.Packet) {
 	b.free = append(b.free, pkt)
 }
 
-// skipToOldest advances nextSeq to the lowest buffered sequence, abandoning a
-// lost packet so drain can make progress.
-func (b *reorderBuffer) skipToOldest() {
-	first := true
-	var oldest uint16
-	for seq := range b.pkts {
-		if first || seqLess(seq, oldest) {
-			oldest = seq
-			first = false
-		}
-	}
-	b.nextSeq = oldest
-}
-
 type vp8FrameState struct {
 	vp8Pkt      codecs.VP8Packet
 	frameBuf    []byte
 	lastSeq     uint16
 	haveLastSeq bool
 	frameValid  bool
+}
+
+// edges reads what processRTPPacket goes by: S opens a frame, the marker ends
+// it.
+func (*vp8FrameState) edges(pkt *rtp.Packet) (bool, bool) {
+	return len(pkt.Payload) > 0 && pkt.Payload[0]&vp8FlagStart != 0, pkt.Marker
 }
 
 // processRTPPacket returns a complete VP8 frame payload when fully assembled,
@@ -263,10 +378,13 @@ const mimeTypeRED = "video/red"
 
 func (p *streamTransport) readVP8Track(track *webrtc.TrackRemote) {
 	red := strings.EqualFold(track.Codec().MimeType, mimeTypeRED)
-	state := p.carrier.assembler()
-	reorder := newReorderBuffer()
+	reader := newTrackReader(p.carrier)
 	buf := make([]byte, rtpBufSize)
 	var rtpCount, frameCount int
+	onFrame := func(frame []byte) {
+		frameCount++
+		p.handleIncomingFrame(frame)
+	}
 
 	for {
 		n, _, err := track.Read(buf)
@@ -289,16 +407,36 @@ func (p *streamTransport) readVP8Track(track *webrtc.TrackRemote) {
 			pkt.PayloadType = payloadType
 			pkt.Payload = data
 		}
-
-		// Restore sequence order before assembly so SFU reordering is not
-		// mistaken for loss.
-		reorder.push(pkt, func(ordered *rtp.Packet) {
-			frame := state.processRTPPacket(ordered)
-			if frame == nil {
-				return
-			}
-			frameCount++
-			p.handleIncomingFrame(frame)
-		})
+		reader.push(pkt, onFrame)
 	}
+}
+
+// trackReader turns the RTP packets of one track into frames: sequence order
+// restored first, so that SFU reordering is not mistaken for loss.
+//
+// ai-generated: the type, out of readVP8Track.
+type trackReader struct {
+	reorder *reorderBuffer
+	// inOrder builds the frame at the position, ahead the ones that are whole
+	// behind a gap in it.
+	inOrder, ahead frameAssembler
+}
+
+func newTrackReader(c *carrier) *trackReader {
+	r := &trackReader{reorder: newReorderBuffer(), inOrder: c.assembler(), ahead: c.assembler()}
+	r.reorder.edges = r.inOrder.edges
+	return r
+}
+
+// push adds a packet of the track and hands on the frames it completes, each
+// valid until onFrame returns.
+func (r *trackReader) push(pkt *rtp.Packet, onFrame func([]byte)) {
+	build := func(state frameAssembler) func(*rtp.Packet) {
+		return func(ordered *rtp.Packet) {
+			if frame := state.processRTPPacket(ordered); frame != nil {
+				onFrame(frame)
+			}
+		}
+	}
+	r.reorder.push(pkt, build(r.inOrder), build(r.ahead))
 }

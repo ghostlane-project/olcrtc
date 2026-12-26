@@ -30,6 +30,8 @@ var ErrCarrierCodec = errors.New("vp8channel: no carrier for the engine's video 
 // it. A frame is returned once, valid until the next call.
 type frameAssembler interface {
 	processRTPPacket(pkt *rtp.Packet) []byte
+	// edges says whether pkt opens a frame and whether it ends one.
+	edges(pkt *rtp.Packet) (first, last bool)
 }
 
 type carrier struct {
@@ -259,6 +261,15 @@ type vp9FrameState struct {
 func (s *vp9FrameState) drop() {
 	s.frameValid = false
 	s.frameBuf = s.frameBuf[:0]
+}
+
+// edges reads what processRTPPacket goes by: B opens a frame, E or the marker
+// ends it.
+func (*vp9FrameState) edges(pkt *rtp.Packet) (bool, bool) {
+	if len(pkt.Payload) == 0 {
+		return false, pkt.Marker
+	}
+	return pkt.Payload[0]&vp9FlagBegin != 0, pkt.Payload[0]&vp9FlagEnd != 0 || pkt.Marker
 }
 
 // processRTPPacket returns a whole frame in the transport's layout when pkt

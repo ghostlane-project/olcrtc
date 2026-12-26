@@ -676,7 +676,7 @@ func pushedSeqs(buffer *reorderBuffer, packet *rtp.Packet) []uint16 {
 	var out []uint16
 	buffer.push(packet, func(delivered *rtp.Packet) {
 		out = append(out, delivered.SequenceNumber)
-	})
+	}, nil)
 	return out
 }
 
@@ -766,7 +766,7 @@ func TestReorderBufferReusesPacketStorage(t *testing.T) {
 		if string(packet.Payload) != "first" {
 			t.Fatalf("first payload = %q", packet.Payload)
 		}
-	})
+	}, nil)
 	secondInput := &rtp.Packet{
 		Header:  rtp.Header{SequenceNumber: 2},
 		Payload: []byte("second"),
@@ -778,7 +778,7 @@ func TestReorderBufferReusesPacketStorage(t *testing.T) {
 		if string(packet.Payload) != "second" {
 			t.Fatalf("second payload = %q", packet.Payload)
 		}
-	})
+	}, nil)
 }
 
 // TestPeerSessionForConcurrentFirstContactConverges guards olcrtc#142: two
