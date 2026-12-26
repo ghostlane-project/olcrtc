@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"time"
+
 	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/webrtc/v4"
 
@@ -17,6 +19,27 @@ const (
 	// is most of a second at the SFU's ceiling, more than any NACK arrives
 	// behind. Must be one of the powers of two nack accepts.
 	constrainedNackResponderSize = 256
+
+	// nackInterval is how often this side asks the relay for the packets that
+	// are missing. pion's default of 100 ms is a repair 50 ms late before the
+	// round trip has begun, and KCP, which waits a round trip and as much
+	// again, had resent the frame by the time it came. A browser asks at once
+	// and looks again every 20 ms.
+	//
+	// ai-generated: nackInterval and nackTries.
+	nackInterval = 30 * time.Millisecond
+	// nackTries is how many times one packet is asked for. pion asks every
+	// interval whether or not an answer can be back yet, so this is what
+	// bounds the copies a relay that answers every time sends; the asks of a
+	// lost request are what the others are for.
+	nackTries = 5
+	// srtpReplayWindow is how many packets late a packet may come. pion's
+	// default is 64, and a relay that has no RTX sends a repair under the
+	// lost packet's own number: at a full lane's 3000 packets a second it was
+	// refused as a replay 20 ms after the gap.
+	//
+	// ai-generated: the constant.
+	srtpReplayWindow = 1024
 )
 
 // NackResponderOptions returns what a pion NACK responder is built with: the
@@ -33,14 +56,16 @@ func NackResponderOptions() []nack.ResponderOption {
 }
 
 // DefaultInterceptorOptions returns what an engine passes to
-// [webrtc.RegisterDefaultInterceptorsWithOptions]: nothing on a server, and on
-// the constrained profile a NACK responder that keeps a fraction of the
-// default's packet copies. Same interceptor set either way.
+// [webrtc.RegisterDefaultInterceptorsWithOptions]: a NACK generator that asks
+// soon enough for the repair to be of use and, on the constrained profile, a
+// NACK responder that keeps a fraction of the default's packet copies. Same
+// interceptor set either way.
 func DefaultInterceptorOptions() []webrtc.InterceptorOption {
-	if !hostprofile.BuffersAreConstrained() {
-		return nil
+	opts := []webrtc.InterceptorOption{webrtc.WithNackGeneratorOptions(
+		nack.GeneratorInterval(nackInterval), nack.GeneratorMaxNacksPerPacket(nackTries),
+	)}
+	if hostprofile.BuffersAreConstrained() {
+		opts = append(opts, webrtc.WithNackResponderOptions(nack.ResponderSize(constrainedNackResponderSize)))
 	}
-	return []webrtc.InterceptorOption{
-		webrtc.WithNackResponderOptions(nack.ResponderSize(constrainedNackResponderSize)),
-	}
+	return opts
 }

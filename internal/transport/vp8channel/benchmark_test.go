@@ -112,7 +112,7 @@ func BenchmarkRTPReorderFrameAssembly12KiB(b *testing.B) {
 				if complete := state.processRTPPacket(ordered); complete != nil {
 					assembled = complete
 				}
-			})
+			}, nil)
 		}
 		if len(assembled) != len(frame) {
 			b.Fatalf("assembled frame length = %d", len(assembled))
