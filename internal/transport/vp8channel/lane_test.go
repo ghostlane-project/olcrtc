@@ -421,6 +421,7 @@ func TestDataLaneNeverAsksForMoreWindowThanTheTransportRunsWith(t *testing.T) {
 	lane := &dataLane{
 		out: make(chan *packetBuffer, 4), conn: func() *kcpConn { return nil },
 		window: func(segments int) { windows <- segments }, name: "paced-lane",
+		peerWindow: kcpRcvWnd,
 	}
 	lane.resize(paced)
 	if segments := <-windows; segments != paced.sendWindow {

@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	kcp "github.com/xtaci/kcp-go/v5"
+
 	"github.com/openlibrecommunity/olcrtc/internal/logger"
 )
 
@@ -92,6 +94,18 @@ type kcpConn struct {
 	probeBuf []byte
 	probeOut []byte
 
+	// maxUnsent is how many packets may wait on out before a sender waits for
+	// the writer; 0, as on the control plane, is no bound. The data lane sets
+	// it (tookPackets) and wakes the sender through room (awaitWriter).
+	// ai-generated: both fields.
+	maxUnsent atomic.Int64
+	room      chan struct{}
+
+	// peerWindow is the widest receive window the peer has named, in segments,
+	// zero until it has said anything (noteWindow).
+	// ai-generated: the field.
+	peerWindow atomic.Int64
+
 	// delivery counts the packets with a push the data lane writes and the
 	// acknowledgements that come back for them, for the lane's frame cap.
 	// ai-generated: issue #12.
@@ -170,9 +184,49 @@ func newKCPConn(out chan<- *packetBuffer, inboundCap int, epochHdr [epochHdrLen]
 		in:       make(chan *packetBuffer, inboundCap),
 		addr:     fakeUDPAddr(),
 		closed:   make(chan struct{}),
+		room:     make(chan struct{}, 1),
 		epochHdr: epochHdr,
 	}
 	return conn
+}
+
+// awaitWriter blocks while the writer has maxUnsent packets or more to write.
+//
+// KCP's send window bounds what is unacknowledged, and it has to be wide
+// enough for the longest path; whatever of it the path does not hold stands in
+// out, in one line. A new stream's first bytes joined the end of that line:
+// 1.5 MB in front of a writer of 2.4 MB/s, twice or three times over by the
+// time a page had answered. What waits above KCP waits in smux instead, where
+// the streams take turns.
+//
+// ai-generated: the whole method.
+func (c *kcpConn) awaitWriter() error {
+	for {
+		limit := c.maxUnsent.Load()
+		if limit <= 0 || int64(len(c.out)) < limit {
+			return nil
+		}
+		select {
+		case <-c.room:
+		case <-c.closed:
+			return net.ErrClosed
+		}
+	}
+}
+
+// tookPackets is the writer's side of awaitWriter, called every tick: from now
+// on limit packets may wait, and a sender goes on if fewer do.
+//
+// ai-generated: the whole method.
+func (c *kcpConn) tookPackets(limit int) {
+	c.maxUnsent.Store(int64(limit))
+	if len(c.out) >= limit {
+		return
+	}
+	select {
+	case c.room <- struct{}{}:
+	default: // a wake is already waiting to be read
+	}
 }
 
 // deliver hands an incoming wire payload to the KCP read loop. The trailing
@@ -197,6 +251,7 @@ func (c *kcpConn) deliver(payload []byte) {
 	if answers(body) { // ai-generated: issue #12
 		c.lastAck.Store(monoNow())
 	}
+	c.noteWindow(body)
 	if st := stampsOf(body); st.acked { // ai-generated: issue #12
 		c.delivery.count(st.ack, 0, 1, 0)
 	}
@@ -210,6 +265,23 @@ func (c *kcpConn) deliver(payload []byte) {
 		packet.release()
 		c.warnRateLimitedf("inbound queue full, dropped %d packet(s) (corrupt=%d)",
 			c.dropped.Add(1), c.corrupt.Load())
+	}
+}
+
+// noteWindow reads the receive window the peer names in every segment. The
+// widest is its size: a narrower one says how much of it is taken just then.
+//
+// ai-generated: the whole method.
+func (c *kcpConn) noteWindow(body []byte) {
+	if len(body) < kcp.IKCP_OVERHEAD {
+		return
+	}
+	wnd := int64(binary.LittleEndian.Uint16(body[kcpWndOff:]))
+	for {
+		widest := c.peerWindow.Load()
+		if wnd <= widest || c.peerWindow.CompareAndSwap(widest, wnd) {
+			return
+		}
 	}
 }
 

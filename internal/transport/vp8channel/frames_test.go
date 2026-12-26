@@ -27,8 +27,10 @@ const rtpPayload = 1200
 // packet of it does, so a frame of fifty packets is lost seven times in
 // eight.
 type lossyRelay struct {
-	loss   float64
-	delay  time.Duration
+	loss  float64
+	delay time.Duration
+	// tap, when set before the relay is written to, is shown every frame.
+	tap    func(frame []byte)
 	mu     sync.Mutex
 	rng    *rand.Rand
 	frames chan relayedFrame
@@ -47,6 +49,9 @@ func newLossyRelay(loss float64, delay time.Duration, seed uint64) *lossyRelay {
 }
 
 func (r *lossyRelay) write(frame []byte) bool {
+	if r.tap != nil {
+		r.tap(frame)
+	}
 	r.mu.Lock()
 	lost := false
 	for range (len(frame) + rtpPayload - 1) / rtpPayload {
@@ -123,8 +128,15 @@ func TestDataLaneKeepsMovingOnAPathThatLosesPackets(t *testing.T) {
 // that writes its samples to relay.
 func newLossyTestTransport(t *testing.T, cfg transport.Config, relay *lossyRelay) *streamTransport {
 	t.Helper()
+	return newRelayTestTransport(t, cfg, relay, Options{FPS: 60, BatchSize: 64})
+}
+
+// newRelayTestTransport is a transport with the given vp8channel numbers that
+// writes its samples to relay.
+func newRelayTestTransport(t *testing.T, cfg transport.Config, relay *lossyRelay, opts Options) *streamTransport {
+	t.Helper()
 	cfg.ChannelID = "lossy-test"
-	tr := newStreamTransport(&fakeVideoStream{canSend: true}, nil, cfg, Options{FPS: 60, BatchSize: 64})
+	tr := newStreamTransport(&fakeVideoStream{canSend: true}, nil, cfg, opts)
 	tr.sampleWriter = relay.write
 	if err := tr.Connect(context.Background()); err != nil {
 		t.Fatalf("Connect: %v", err)
