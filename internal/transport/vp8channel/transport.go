@@ -78,7 +78,7 @@ const (
 	ackQueueSize     = 256
 	inboundQueueSize = 4096
 	// The same queues on a host that is killed for using memory. Each slot is
-	// a pooled ~1.4 KB packet, so 4096 inbound and 1536 outbound are 8 MB of
+	// a pooled buffer of 1.5 KB, so 4096 inbound and 1536 outbound are 8 MB of
 	// headroom the server profile can afford and a packet tunnel extension
 	// cannot: measured with the phone's own runtime profile against a
 	// Telemost room, an Ookla-shaped load (six downloads, then three uploads)

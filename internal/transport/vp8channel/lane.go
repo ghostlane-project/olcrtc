@@ -57,6 +57,8 @@ const (
 	// ts, sn, una, len, little-endian.
 	kcpCmdOff = 4
 	kcpWndOff = 6
+	kcpSNOff  = 12
+	kcpUNAOff = 16
 	kcpLenOff = 20
 )
 
@@ -83,6 +85,9 @@ type dataLane struct {
 	conn func() *kcpConn
 	// window sets the send window of the queue's KCP session, in segments.
 	window func(segments int)
+	// trip is the round trip that session measures, zero before its first
+	// answer; nil where nobody asks.
+	trip func() time.Duration
 	// name tells the lane apart in the log.
 	name string
 
@@ -109,6 +114,8 @@ type dataLane struct {
 	// it keeps on a path that loses packets.
 	pace   pace
 	frames frameCap
+	// line is what the lane may have under way for the line of its peer.
+	line lineWindow
 	// heldBack says the last flush had a frame to write and did not, because
 	// the publisher's bucket or the lane's own cap held it: the writer loop
 	// reads it so that a held tick does not count as an idle one and turn
@@ -126,32 +133,19 @@ func (l *dataLane) flush(p *streamTransport, write func([]byte) bool) bool {
 		l.seen.probe() // on the lane's cadence, see kcpConn.probe
 	case l.pace.grow(now, cmp.Or(p.growEvery, defaultGrowEvery), p.fullRate()):
 		l.resize(p)
-		if l.pace.rate == 0 {
-			l.frames.handBackToFrames()
-		}
 	}
 	acked := l.sendAcks(p, write)
 	sent := l.send(p, now, write)
 	if l.seen != nil {
-		share, verdict := l.frames.judge(&l.seen.delivery, p.fullPackets())
-		switch verdict {
-		case verdictNone:
-		case verdictFrames:
+		if share, changed := l.frames.judge(&l.seen.delivery, p.fullPackets()); changed {
 			l.resize(p)
 			logger.Infof("vp8channel: %s: %d%% of pushed packets answered, %s", l.name, int(share*100), l.frameNote())
-		case verdictRate:
-			l.pace.cutTo(share * l.pace.sentRate(now))
-			l.resize(p)
-			logger.Infof("vp8channel: %s: %d%% answered, smaller frames lift none - pacing at delivered: at most %d KiB/s",
-				l.name, int(share*100), int(l.pace.rate)>>10)
-		case verdictRateCut:
-			l.pace.cutTo(share * l.pace.sentRate(now))
-			l.resize(p)
-			logger.Infof("vp8channel: %s: %d%% answered over the pace - cut to what is delivered: at most %d KiB/s",
-				l.name, int(share*100), int(l.pace.rate)>>10)
 		}
 		if window := int(l.seen.peerWindow.Load()); window != l.peerWindow {
 			l.peerWindow = window
+			l.resize(p)
+		}
+		if l.followLine(p, now) {
 			l.resize(p)
 		}
 		l.seen.tookPackets(unsentTicks * l.tickPackets(p))
@@ -214,7 +208,8 @@ func (l *dataLane) watch(p *streamTransport, now int64) bool {
 		if l.seen != nil {
 			l.seen.hold(0)
 		}
-		l.seen, l.pushSince, l.darkSince, l.pace, l.frames = conn, 0, 0, pace{}, frameCap{}
+		l.seen, l.pushSince, l.darkSince = conn, 0, 0
+		l.pace, l.frames, l.line = pace{}, frameCap{}, lineWindow{}
 		l.peerWindow = 0 // a session starts at KCP's own until its peer has named one
 	}
 	if conn == nil {
@@ -273,7 +268,10 @@ func (l *dataLane) resize(p *streamTransport) {
 	if l.window == nil {
 		return
 	}
-	segments := min(p.sendWindow, cmp.Or(l.peerWindow, kcp.IKCP_WND_RCV))
+	segments := l.roomFor(p)
+	if l.trip != nil {
+		segments = l.line.window(segments)
+	}
 	rate := l.pace.rate
 	if l.frames.limit > 0 {
 		frameRate := float64(l.frames.limit*kcpMTU) * float64(time.Second) / float64(p.frameInterval)
@@ -287,6 +285,31 @@ func (l *dataLane) resize(p *streamTransport) {
 	l.window(segments)
 }
 
+// followLine has the line's window look at the round trip and reports whether
+// the window changed. In a dark spell there is none to look at: KCP goes on
+// naming the last one it measured, and the window grew by it all the while.
+func (l *dataLane) followLine(p *streamTransport, now int64) bool {
+	if l.trip == nil {
+		return false
+	}
+	if l.darkSince != 0 {
+		l.line.heldAt = 0
+		return false
+	}
+	trip := l.trip()
+	if !l.line.judge(now, trip, l.seen.underway(), l.roomFor(p)) {
+		return false
+	}
+	logger.Debugf("vp8channel: %s: a round trip of %s, at most %d packets under way from now", l.name, trip, l.line.limit)
+	return true
+}
+
+// roomFor is how many segments the transport and the peer let the lane keep in
+// flight.
+func (l *dataLane) roomFor(p *streamTransport) int {
+	return min(p.sendWindow, cmp.Or(l.peerWindow, kcp.IKCP_WND_RCV))
+}
+
 // fullRate is the most a data lane writes per second uncapped: a full sample
 // every frame.
 func (p *streamTransport) fullRate() float64 {
@@ -297,7 +320,7 @@ func (p *streamTransport) fullRate() float64 {
 // fullPackets is how many KCP packets an uncapped sample carries: the batch
 // size, or what fits in a sample's payload, whichever is smaller. The frame
 // cap is a share of this, so the batch size alone would put it out by the
-// ratio between the two: with the app's numbers a sample holds 43 packets,
+// ratio between the two: with the app's numbers a sample holds 53 packets,
 // not 64. A sample's size is defaultMaxPayloadSize, the one publishBurstBytes
 // (olcrtc#26) measures the publisher's bucket in; this reads the same number
 // in packets.
@@ -310,14 +333,11 @@ func (p *streamTransport) fullPackets() int {
 // the transport batches and the cap allows, notes when it carried the first
 // unanswered push, and reports whether a sample went out.
 func (l *dataLane) send(p *streamTransport, now int64, write func([]byte) bool) bool {
-	limit := cmp.Or(l.frames.limit, p.fullPackets())
-	if allow := l.pace.allow(now); allow >= 0 {
-		if allow == 0 {
-			queued := l.pending != nil || len(l.out) > 0
-			l.pace.held, l.heldBack = l.pace.held || queued, queued
-			return false
-		}
-		limit = min(max(allow/kcpMTU, 1), limit)
+	limit := l.allowed(p, now)
+	if limit == 0 {
+		l.heldBack = l.queued()
+		l.pace.held = l.pace.held || l.heldBack
+		return false
 	}
 	frame := l.takeFresh(now)
 	if frame == nil {
@@ -347,8 +367,27 @@ func (l *dataLane) send(p *streamTransport, now int64, write func([]byte) bool) 
 	}
 	l.heldBack = false
 	l.pace.wrote(now, len(sample))
-	l.pace.held = l.pace.held || (l.pace.rate > 0 && (l.pending != nil || len(l.out) > 0))
+	queued := l.queued()
+	l.pace.held = l.pace.held || (l.pace.rate > 0 && queued)
+	l.frames.held = l.frames.held || (limit == l.frames.limit && queued)
 	return true
+}
+
+// queued reports whether the lane has a packet to write.
+func (l *dataLane) queued() bool { return l.pending != nil || len(l.out) > 0 }
+
+// allowed is how many packets the lane's caps let into a frame now, zero while
+// the pace lets nothing out.
+func (l *dataLane) allowed(p *streamTransport, now int64) int {
+	limit, allow := cmp.Or(l.frames.limit, p.fullPackets()), l.pace.allow(now)
+	switch {
+	case allow < 0:
+		return limit
+	case allow == 0:
+		return 0
+	default:
+		return min(max(allow/kcpMTU, 1), limit)
+	}
 }
 
 // sift drops the pushes already queued when the lane goes dark, keeping what
@@ -429,21 +468,24 @@ func (l *dataLane) notePushes(sample []byte) bool {
 	if len(sample) <= epochHdrLen {
 		return false
 	}
-	found, last := false, uint32(0)
+	found, last := 0, uint32(0)
 	splitKCPPayload(sample[epochHdrLen:], func(packet []byte) {
 		if len(packet) < wireCRCLen {
 			return
 		}
 		st := stampsOf(packet[:len(packet)-wireCRCLen])
-		if st.pushed && l.seen != nil {
+		if !st.pushed {
+			return
+		}
+		found, last = found+1, st.push
+		if l.seen != nil {
 			l.frames.pushed(&l.seen.delivery, st.push)
 		}
-		found, last = found || st.pushed, cmp.Or(st.push, last)
 	})
-	if found && l.seen != nil {
-		l.frames.wrote(&l.seen.delivery, last)
+	if found > 0 && l.seen != nil {
+		l.frames.wrote(&l.seen.delivery, last, found)
 	}
-	return found
+	return found > 0
 }
 
 // pushes reports whether a KCP packet holds a push segment. kcp-go packs

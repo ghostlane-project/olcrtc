@@ -67,8 +67,13 @@ type Config struct {
 	// Carriers pass it on through Pion().Options.
 	// ai-generated: the field (net.ice_local_ip).
 	ICELocalIP netip.Addr
-	ProxyAddr  string
-	ProxyPort  int
+	// ICEUDPPorts, when set, is net.ice_udp_ports, the range ICE takes the local
+	// ports of its host and server reflexive candidates from. Carriers pass it
+	// on through Pion().Options.
+	// ai-generated: the field (net.ice_udp_ports).
+	ICEUDPPorts PortRange
+	ProxyAddr   string
+	ProxyPort   int
 	// RequireTargetedPeer asks engines that multiplex room-wide messages to
 	// ignore single-peer broadcast frames until the remote has addressed this
 	// session's local epoch.

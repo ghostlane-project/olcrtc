@@ -39,7 +39,7 @@ const (
 	defaultVideoHeight     = 1080
 	defaultVideoFPS        = 30
 	defaultVideoQRRecovery = "low"
-	defaultVP8FPS          = 30
+	defaultVP8FPS          = 60
 	defaultVP8BatchSize    = 64
 	defaultSEIFPS          = 30
 	defaultSEIBatchSize    = 64
@@ -167,7 +167,11 @@ type Config struct {
 	// ICELocalIP is net.ice_local_ip as written: the one local address a
 	// server's ICE gathers on; empty gathers on every address. Validate
 	// judges it with the profile. ai-generated.
-	ICELocalIP            string
+	ICELocalIP string
+	// ICEUDPPorts is net.ice_udp_ports as written: the range a server's ICE
+	// takes its local UDP ports from; empty takes any. Validate judges it with
+	// the profile. ai-generated.
+	ICEUDPPorts           string
 	Resolver              protect.Lookup
 	SOCKSProxyAddr        string
 	SOCKSProxyPort        int

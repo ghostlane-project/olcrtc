@@ -60,6 +60,9 @@ type Endpoint struct {
 	// cell names its relay drops against (LogMark); zero when unknown.
 	// ai-generated: this field (the streaming reader).
 	ServerJoined time.Time
+	// Withheld is what else of this pair no log or report may carry: the
+	// addresses of an override's Jitsi host. ai-generated: this field.
+	Withheld []string
 }
 
 // DTLSProfile reads a run's dtls.profile the way the engine does: empty and

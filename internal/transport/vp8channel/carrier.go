@@ -1,6 +1,7 @@
 package vp8channel
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -25,20 +26,31 @@ import (
 // its frames in.
 var ErrCarrierCodec = errors.New("vp8channel: no carrier for the engine's video codec")
 
-// frameAssembler turns the RTP packets of one track into whole frames in the
+// frameAssembler turns the RTP packets of one track into frames in the
 // transport's own layout: the epoch header at tokenOff, the KCP bytes behind
-// it. A frame is returned once, valid until the next call.
+// it. A packet that can be read alone is a frame of its own (alone.go), the
+// others make one together. A frame is valid until the next call.
 type frameAssembler interface {
 	processRTPPacket(pkt *rtp.Packet) []byte
-	// edges says whether pkt opens a frame and whether it ends one.
-	edges(pkt *rtp.Packet) (first, last bool)
+	edges(pkt *rtp.Packet) frameEdges
+}
+
+// frameEdges is what a packet is to its frame: whether it opens it, whether it
+// ends it, whether it can be read alone, and, of one that opens a frame,
+// whether that has to be put together.
+type frameEdges struct{ opens, ends, alone, owed bool }
+
+// open takes a frame's first share, in the transport's layout.
+func (e *frameEdges) open(share []byte) {
+	own, owed := readFirst(share)
+	e.opens, e.alone, e.owed = true, own != nil, owed
 }
 
 type carrier struct {
 	// capability is what the published track announces.
 	capability webrtc.RTPCodecCapability
-	// trackOptions are passed to the track; the VP9 carrier brings its own
-	// packetizer.
+	// trackOptions are passed to the track: the packetizer, which knows where
+	// a frame can be cut (alone.go).
 	trackOptions []func(*webrtc.TrackLocalStaticRTP)
 	// dress re-heads a frame for the track, into dst when it has the room;
 	// nil when a frame goes out as it is. keyframe asks for a frame the relay
@@ -59,7 +71,12 @@ func carrierFor(mime string) (*carrier, error) {
 	switch {
 	case mime == "", strings.EqualFold(mime, webrtc.MimeTypeVP8):
 		return &carrier{
-			capability:   webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000},
+			capability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000},
+			trackOptions: []func(*webrtc.TrackLocalStaticRTP){
+				webrtc.WithPayloader(func(webrtc.RTPCodecCapability) (rtp.Payloader, error) {
+					return &vp8Payloader{}, nil
+				}),
+			},
 			newAssembler: func() frameAssembler { return &vp8FrameState{} },
 			reads:        []string{webrtc.MimeTypeVP8, mimeTypeRED},
 		}, nil
@@ -168,6 +185,32 @@ func vp9Dress(dst, frame []byte, keyframe bool) []byte {
 	return binary.BigEndian.AppendUint16(out, uint16(len(vp9Head)+pad)) //nolint:gosec // at most vp9KeyframeSpan
 }
 
+// vp9Batch says where the batch of a dressed sample starts and ends; both at
+// its end for a sample without one.
+func vp9Batch(sample []byte) (int, int) {
+	end := len(sample) - vp9TrailerLen
+	if end < 0 {
+		return len(sample), len(sample)
+	}
+	return min(int(binary.BigEndian.Uint16(sample[end:]))+addressLen, end), end
+}
+
+// vp9First is the transport's own view of a frame's first share, which ends
+// before the trailer that says where the epoch header is: it is in front of
+// the batch. nil for one that holds none.
+func vp9First(share []byte) []byte {
+	for _, magic := range [][4]byte{kcpBatchMagic, datagramBatchMagic} {
+		at := bytes.Index(share, magic[:])
+		if at < epochHdrLen {
+			continue
+		}
+		if _, _, _, ok := parseEpochHeader(share[at-epochHdrLen:]); ok {
+			return share[at-epochHdrLen:]
+		}
+	}
+	return nil
+}
+
 // vp9Undress is the transport's own view of a VP9 sample: the epoch header at
 // tokenOff, as in a VP8 frame, and the KCP bytes behind it. The bytes ahead of
 // the header are the tail of the sender's keyframe and are never read. A
@@ -215,34 +258,38 @@ const (
 
 // Payload implements rtp.Payloader. Each packet is the sample's next bytes
 // behind a fresh descriptor; the sample is copied, never kept.
+//
+// ai-generated: the cuts between a batch's entries.
 func (p *vp9Payloader) Payload(mtu uint16, sample []byte) [][]byte {
-	if len(sample) == 0 || int(mtu) <= vp9DescriptorLen+vp9StructureLen {
+	first, rest := int(mtu)-vp9DescriptorLen-vp9StructureLen, int(mtu)-vp9DescriptorLen
+	if len(sample) == 0 || first <= 0 {
 		return nil
 	}
 	id := p.pictureID
 	p.pictureID = (p.pictureID + 1) & 0x7fff
 
-	packets := make([][]byte, 0, len(sample)/int(mtu)+1)
-	for rest, first := sample, true; len(rest) > 0; first = false {
-		hdrLen := vp9DescriptorLen
-		if first {
-			hdrLen += vp9StructureLen
-		}
-		n := min(len(rest), int(mtu)-hdrLen)
-		pkt := make([]byte, hdrLen, hdrLen+n)
+	batch, end := vp9Batch(sample)
+	ends, alone := shares(sample, batch, end, first, rest)
+	packets := make([][]byte, 0, len(ends))
+	start := 0
+	for i, stop := range ends {
+		pkt := make([]byte, vp9DescriptorLen, vp9DescriptorLen+max(vp9StructureLen, addressEntryLen)+stop-start)
 		pkt[0] = vp9FlagPictureID | vp9FlagFlexible | vp9FlagNotRef
 		binary.BigEndian.PutUint16(pkt[1:], vp9LongPictureID|id)
-		if first {
+		switch {
+		case i == 0:
 			pkt[0] |= vp9FlagBegin | vp9FlagStructure
-			pkt[3] = vp9OneLayerSized
-			binary.BigEndian.PutUint16(pkt[4:], vp9HeadWidth)
-			binary.BigEndian.PutUint16(pkt[6:], vp9HeadHeight)
+			pkt = append(pkt, vp9OneLayerSized)
+			pkt = binary.BigEndian.AppendUint16(pkt, vp9HeadWidth)
+			pkt = binary.BigEndian.AppendUint16(pkt, vp9HeadHeight)
+		case alone:
+			pkt = appendAddressEntry(pkt, sample[batch-addressLen:batch])
 		}
-		if n == len(rest) {
+		if i == len(ends)-1 {
 			pkt[0] |= vp9FlagEnd
 		}
-		packets = append(packets, append(pkt, rest[:n]...))
-		rest = rest[n:]
+		packets = append(packets, append(pkt, sample[start:stop]...))
+		start = stop
 	}
 	return packets
 }
@@ -251,58 +298,48 @@ func (p *vp9Payloader) Payload(mtu uint16, sample []byte) [][]byte {
 // same strictness as vp8FrameState: a sequence gap inside a frame drops the
 // frame, and a frame that never ends is dropped at maxAssembledFrameSize.
 type vp9FrameState struct {
-	pkt         codecs.VP9Packet
-	frameBuf    []byte
-	lastSeq     uint16
-	haveLastSeq bool
-	frameValid  bool
-}
-
-func (s *vp9FrameState) drop() {
-	s.frameValid = false
-	s.frameBuf = s.frameBuf[:0]
+	pkt codecs.VP9Packet
+	frameShares
 }
 
 // edges reads what processRTPPacket goes by: B opens a frame, E or the marker
 // ends it.
-func (*vp9FrameState) edges(pkt *rtp.Packet) (bool, bool) {
-	if len(pkt.Payload) == 0 {
-		return false, pkt.Marker
+func (*vp9FrameState) edges(pkt *rtp.Packet) frameEdges {
+	var read codecs.VP9Packet
+	share, err := read.Unmarshal(pkt.Payload)
+	if err != nil {
+		return frameEdges{ends: pkt.Marker}
 	}
-	return pkt.Payload[0]&vp9FlagBegin != 0, pkt.Payload[0]&vp9FlagEnd != 0 || pkt.Marker
+	ends := read.E || pkt.Marker
+	edges := frameEdges{ends: ends, alone: readsAlone(vp9InBatch(share, ends))}
+	if read.B {
+		edges.open(vp9First(share))
+	}
+	return edges
 }
 
-// processRTPPacket returns a whole frame in the transport's layout when pkt
-// completes one, nil otherwise.
-func (s *vp9FrameState) processRTPPacket(pkt *rtp.Packet) []byte {
-	if s.haveLastSeq && pkt.SequenceNumber != s.lastSeq+1 {
-		s.drop()
+// vp9InBatch is a share without the sample's trailer, which the last one ends
+// with.
+func vp9InBatch(share []byte, last bool) []byte {
+	if last {
+		return share[:max(len(share)-vp9TrailerLen, 0)]
 	}
-	s.lastSeq, s.haveLastSeq = pkt.SequenceNumber, true
+	return share
+}
 
-	body, err := s.pkt.Unmarshal(pkt.Payload)
+// processRTPPacket returns a frame in the transport's layout when pkt
+// completes one or can be read alone, nil otherwise.
+func (s *vp9FrameState) processRTPPacket(pkt *rtp.Packet) []byte {
+	s.follow(pkt.SequenceNumber)
+	share, err := s.pkt.Unmarshal(pkt.Payload)
 	if err != nil {
 		s.drop()
 		return nil
 	}
-	if s.pkt.B {
-		s.frameBuf = s.frameBuf[:0]
-		s.frameValid = true
+	ends := s.pkt.E || pkt.Marker
+	frame, whole := s.add(share, vp9InBatch(share, ends), s.pkt.B, ends, vp9First)
+	if whole {
+		return vp9Undress(frame)
 	}
-	if !s.frameValid {
-		return nil
-	}
-	if len(s.frameBuf)+len(body) > maxAssembledFrameSize {
-		s.drop()
-		return nil
-	}
-	s.frameBuf = append(s.frameBuf, body...)
-	if !s.pkt.E && !pkt.Marker {
-		return nil
-	}
-
-	frame := s.frameBuf
-	s.frameBuf = s.frameBuf[:0]
-	s.frameValid = false
-	return vp9Undress(frame)
+	return frame
 }

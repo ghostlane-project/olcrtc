@@ -800,6 +800,36 @@ func TestLoadRefusesABadICELocalIP(t *testing.T) {
 	}
 }
 
+// ai-generated (net.ice_udp_ports): the key is read, a profile inherits or
+// overrides it, a bad top-level one fails the load and a profile's own does not.
+func TestICEUDPPortsKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "olcrtc.yaml")
+	writeConfigFile(t, path, "mode: srv\nnet:\n  ice_udp_ports: 30000-39999\n")
+	f, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	base := Apply(f)
+	if base.ICEUDPPorts != "30000-39999" {
+		t.Fatalf("ICEUDPPorts = %q, want the key's range", base.ICEUDPPorts)
+	}
+	if got := ApplyProfile(base, Profile{Settings: Settings{Room: Room{ID: "r2"}}}).ICEUDPPorts; got != "30000-39999" {
+		t.Fatalf("a profile without the key lost it: %q", got)
+	}
+	if got := ApplyProfile(base, Profile{Settings: Settings{Net: Net{ICEUDPPorts: "40000-49999"}}}).ICEUDPPorts; got != "40000-49999" {
+		t.Fatalf("a profile's own key did not override: %q", got)
+	}
+
+	writeConfigFile(t, path, "mode: srv\nnet:\n  ice_udp_ports: 30000\n")
+	if _, err := Load(path); !errors.Is(err, ErrICEUDPPorts) {
+		t.Fatalf("a bad range: err = %v, want ErrICEUDPPorts", err)
+	}
+	writeConfigFile(t, path, "mode: srv\nprofiles:\n  - name: one\n    net:\n      ice_udp_ports: 30000\n")
+	if _, err := Load(path); err != nil {
+		t.Fatalf("a profile's bad range failed the load: %v", err)
+	}
+}
+
 func TestApplySettingsICELocalIPInherits(t *testing.T) {
 	base := ApplySettings(session.Config{}, Settings{Net: Net{ICELocalIP: "192.0.2.10"}})
 	inherited := ApplyProfile(base, Profile{Settings: Settings{Room: Room{ID: "r2"}}})

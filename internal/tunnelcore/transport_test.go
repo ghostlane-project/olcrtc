@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/openlibrecommunity/olcrtc/internal/auth"
+	"github.com/openlibrecommunity/olcrtc/internal/engine"
 
 	"github.com/openlibrecommunity/olcrtc/internal/transport"
 )
@@ -39,6 +40,14 @@ func TestBuildTransportConfigCarriesTheICELocalIP(t *testing.T) {
 	local := netip.MustParseAddr("192.0.2.10")
 	if got := BuildTransportConfig(LinkConfig{ICELocalIP: local}, LinkRoleConfig{}).ICELocalIP; got != local {
 		t.Fatalf("ICELocalIP = %v, want %v", got, local)
+	}
+}
+
+// ai-generated: net.ice_udp_ports crosses the shared link config.
+func TestBuildTransportConfigCarriesTheICEUDPPorts(t *testing.T) {
+	ports := engine.PortRange{Low: 30000, High: 39999}
+	if got := BuildTransportConfig(LinkConfig{ICEUDPPorts: ports}, LinkRoleConfig{}).ICEUDPPorts; got != ports {
+		t.Fatalf("ICEUDPPorts = %+v, want %+v", got, ports)
 	}
 }
 

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	kcp "github.com/xtaci/kcp-go/v5"
 
@@ -61,9 +63,14 @@ const kcpConvID = 0xC0FFEE01
 // KCP tuning targets a lossy, bursty provider (VP8 over an SFU). The defaults
 // are TCP-like and recover slowly after burst losses.
 const (
-	// kcp-go hardcodes mtuLimit=1500, so SetMtu() above this is silently
-	// clamped. Stay below that with headroom for KCP overhead (24 bytes).
-	kcpMTU = 1400
+	// kcpMTU is the longest KCP packet, 24 bytes of KCP's own included. A
+	// frame's first RTP packet takes one behind the epoch header, and so does
+	// every other behind the frame's address (alone.go): of pion's 1200 bytes
+	// 12 are the RTP header and up to 4 the payload descriptor, and a batch
+	// adds 6 to the packet and 40 in front of the first. Dressed as VP9
+	// (carrier.go) a frame has no room left for a full one there, and goes out
+	// with a first packet of a hundred bytes.
+	kcpMTU = 1136
 
 	// Send/receive window in segments. Bulk data runs on its own KCP session,
 	// isolated from the control plane (ping/pong has a separate startKCP and is
@@ -81,29 +88,36 @@ const (
 	// ceiling the engine's service polices. The send window is what a sender
 	// can have unacknowledged, so at a fixed publish rate it is also how long
 	// a byte handed to KCP waits behind the bulk already queued: 4096
-	// segments is 5.7 MB, which an unpoliced SFU drains at whatever rate it
-	// takes but a paced writer turns into 5 s of buffer in front of every new
+	// segments is 4.6 MB, which an unpoliced SFU drains at whatever rate it
+	// takes but a paced writer turns into 4 s of buffer in front of every new
 	// stream - the gate's connect on top of six downloads went from under
 	// 4 s to 9.75 s, past its 5 s bound, with nothing else changed. 512
-	// segments is ~0.7 MB: a round trip of the ceiling even on WB Stream's
+	// segments is ~0.6 MB: a round trip of the ceiling even on WB Stream's
 	// 380 ms path, and well under a second of standing queue.
 	kcpPacedSndWnd = 512
 
 	// The same windows on a host that is killed for using memory rather than
-	// swapped: 4096 segments is about 5.7 MB per direction, and this
-	// transport runs two KCP sessions (data and control), which on its own
-	// is more than an iOS packet tunnel extension is allowed in total. 512
-	// segments is ~0.7 MB, still several times the bandwidth-delay product
-	// of the relays this transport rides: 5-10 Mbit/s at 100-200 ms is 90-180
-	// segments. Measured on the phone profile (mobile.Runtime, lean build,
-	// Telemost room, six downloads then three uploads through the DE origin):
-	// the upload peak's live heap 9.1 -> 8.3 MB and HeapInuse 11.5 -> 10.8,
-	// with kcp-go's segment pool the item that shrank; the download peak
-	// unchanged, and every stream's speed inside the run-to-run noise
-	// (downloads 170-200 KB/s, uploads 350-390 KB/s either way). 1024 had
-	// been the previous step down from 4096. See runtime.UseConstrainedBuffers.
-	kcpConstrainedSndWnd = 512
-	kcpConstrainedRcvWnd = 512
+	// swapped: 4096 segments is about 4.6 MB per direction, and this
+	// transport runs two KCP sessions (data and control), 18 MB of the 50 an
+	// iOS packet tunnel extension is allowed for everything it does. 1024
+	// segments is 1.1 MB, what a full lane has under way over a round trip of
+	// 300 ms at sixty frames a second. It was 512 while the lanes sent thirty,
+	// and held a lane to 16 Mbit/s of its 28 there, and to 5 of 8 at 200 ms
+	// where three packets in a hundred are lost. The window is what may be
+	// under way, not what is: the receiver keeps what came out of its order
+	// and the sender what has no answer yet. See runtime.UseConstrainedBuffers.
+	kcpConstrainedSndWnd = 1024
+	kcpConstrainedRcvWnd = 1024
+
+	// kcpOldPeerRcvWnd is what a constrained host names for its data until the
+	// packets that come show a peer with these lanes: as long as kcpMTU and no
+	// longer. One from before them writes packets of 1400 bytes and has no rule
+	// for its window (line.go). It keeps under way all that it is named, and
+	// 1024 of those are 2.3 s in front of a phone's line of 5 Mbit/s. 512 are
+	// what it was named then, 400 ms of the 1290 packets a second it writes.
+	//
+	// ai-generated: the constant.
+	kcpOldPeerRcvWnd = 512
 
 	// kcpInterval, in milliseconds, is two things to kcp-go. It is the least it
 	// adds to the smoothed round trip before it takes a segment for lost
@@ -151,6 +165,10 @@ type kcpRuntime struct {
 	writeMu   sync.Mutex // serializes framed writes; also guards writeBuf
 	writeBuf  []byte     // ai-generated: framing scratch, reused under writeMu
 	closeOnce sync.Once
+	// named is the receive window the peer has been named where that goes by
+	// what the peer is (kcpOldPeerRcvWnd), zero where it does not.
+	// ai-generated: the field.
+	named atomic.Int64
 }
 
 // startKCP brings up one KCP session. sndWnd is the send window in segments;
@@ -197,7 +215,12 @@ func startKCPAcks(
 		sndWnd = min(sndWnd, kcp.IKCP_WND_RCV)
 		c.maxUnsent.Store(1)
 	}
-	sess.SetWindowSize(sndWnd, kcpRcvWindow())
+	rcvWnd, named := kcpRcvWindow(), 0
+	if acks != nil && runtimecfg.BuffersAreConstrained() { // ai-generated: by what the peer is
+		rcvWnd = c.rcvWindow()
+		named = rcvWnd
+	}
+	sess.SetWindowSize(sndWnd, rcvWnd)
 	sess.SetMtu(kcpMTU)
 	// Upstream marked SetStreamMode deprecated without providing a replacement;
 	// stream framing is still required for our wire format.
@@ -210,6 +233,7 @@ func startKCPAcks(
 		sess:     sess,
 		readDone: make(chan struct{}),
 	}
+	rt.named.Store(int64(named))
 
 	go rt.readLoop(onData)
 
@@ -242,8 +266,23 @@ func (r *kcpRuntime) readLoop(onData func([]byte)) {
 }
 
 // deliver hands a wire payload (already reassembled out of VP8 RTP) to KCP.
+//
+// ai-generated: the window.
 func (r *kcpRuntime) deliver(payload []byte) {
 	r.conn.deliver(payload)
+	if r.named.Load() == 0 {
+		return
+	}
+	if window := r.conn.rcvWindow(); r.named.Swap(int64(window)) != int64(window) {
+		r.sess.SetWindowSize(0, window)
+	}
+}
+
+// trip is the round trip KCP measures, zero before the first answer.
+//
+// ai-generated: the whole function.
+func (r *kcpRuntime) trip() time.Duration {
+	return time.Duration(r.sess.GetSRTT()) * time.Millisecond
 }
 
 // setHeader re-points the outgoing frame header so subsequent KCP packets are

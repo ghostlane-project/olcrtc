@@ -397,6 +397,7 @@ func (p *streamTransport) peerSessionFor(epoch uint32) *peerSession {
 		acks:   acks,
 		conn:   func() *kcpConn { return data.conn },
 		window: func(segments int) { data.sess.SetWindowSize(segments, 0) },
+		trip:   data.trip,
 		name:   "peer " + peerID,
 	}, sess.done)
 

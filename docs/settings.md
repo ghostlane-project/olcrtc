@@ -180,12 +180,12 @@ No extra fields - everything is default.
 
 ## vp8channel
 
-**Recommended: `fps: 30`, `batch_size: 64`** (lower FPS reduces CPU load, larger batch = higher speed)
+**Recommended: `fps: 60`, `batch_size: 64`** (one frame goes out per tick, so the FPS bounds the speed of one client: about 14 Mbit/s at 30 and 28 at 60; while nothing is sent it costs next to no CPU)
 
 | YAML field | Description | Default |
 |-----------|----------|:------------:|
-| `vp8.fps` | VP8 stream FPS | `30` |
-| `vp8.batch_size` | Frames per tick | `64` |
+| `vp8.fps` | VP8 stream FPS | `60` |
+| `vp8.batch_size` | Packets per tick | `64` |
 
 ---
 
@@ -322,7 +322,7 @@ net:
   transport: vp8channel
   dns: "8.8.8.8:53"
 vp8:
-  fps: 30
+  fps: 60
   batch_size: 64
 ```
 
@@ -342,7 +342,7 @@ socks:
   host: "127.0.0.1"
   port: 8808
 vp8:
-  fps: 30
+  fps: 60
   batch_size: 64
 ```
 

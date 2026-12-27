@@ -30,6 +30,12 @@ type PionSettingsOptions struct {
 	//
 	// ai-generated: the field (net.ice_local_ip).
 	LocalIP netip.Addr
+	// UDPPorts, when set, is net.ice_udp_ports, the range ICE takes the local
+	// ports of its host and server reflexive candidates from. The zero value
+	// takes any free port, as before.
+	//
+	// ai-generated: the field (net.ice_udp_ports).
+	UDPPorts PortRange
 }
 
 // PionSettings applies shared network settings to a pion SettingEngine.
@@ -79,6 +85,7 @@ func networkSettings(opts PionSettingsOptions, protectedNet *protect.ProtectedNe
 		if filter := iceIPFilter(opts); filter != nil {
 			settings.SetIPFilter(filter)
 		}
+		applyUDPPorts(settings, opts.UDPPorts) // ai-generated (net.ice_udp_ports)
 		applyDTLS(settings, opts.DTLSProfile)
 		if protectedNet == nil {
 			return

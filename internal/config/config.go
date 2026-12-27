@@ -39,6 +39,9 @@ var (
 	// ErrICELocalIP is returned when net.ice_local_ip is not a usable IPv4
 	// address of an interface. ai-generated (net.ice_local_ip).
 	ErrICELocalIP = engine.ErrICELocalIP
+	// ErrICEUDPPorts is returned when net.ice_udp_ports is not a usable range
+	// of ports; ai-generated (net.ice_udp_ports).
+	ErrICEUDPPorts = engine.ErrICEUDPPorts
 )
 
 // Settings is the overridable part of the schema. The top-level file and every
@@ -166,6 +169,13 @@ type Net struct {
 	//
 	// ai-generated: the field (net.ice_local_ip).
 	ICELocalIP string `yaml:"ice_local_ip"`
+	// ICEUDPPorts is, for a server, the range ("30000-39999") ICE takes the
+	// local ports of its host and server reflexive candidates from: the ports
+	// the host's firewall lets in, so a media server that sends the first
+	// packet reaches this one. Empty, the default, takes any free port.
+	//
+	// ai-generated: the field (net.ice_udp_ports).
+	ICEUDPPorts string `yaml:"ice_udp_ports"`
 }
 
 // SOCKS bundles SOCKS5 listener and outbound-proxy settings.
@@ -307,10 +317,13 @@ func Load(path string) (File, error) {
 // anything starts. A profile's own value is judged with the profile
 // (session.Validate), so one bad profile does not fail a whole reload.
 //
-// ai-generated: the whole function (net.ice_local_ip).
+// ai-generated: the whole function (net.ice_local_ip, net.ice_udp_ports).
 func checkNet(file File) error {
-	_, err := parseICELocalIP(file.Net.ICELocalIP)
-	return err
+	if _, err := parseICELocalIP(file.Net.ICELocalIP); err != nil {
+		return err
+	}
+	_, err := engine.ParseICEUDPPorts(file.Net.ICEUDPPorts)
+	return err //nolint:wrapcheck // the error names the key and the value
 }
 
 // parseICELocalIP is engine.ParseICELocalIP; ai-generated (net.ice_local_ip).
@@ -528,7 +541,8 @@ func ApplySettings(dst session.Config, s Settings) session.Config {
 	dst.Transport = overlay(dst.Transport, s.Net.Transport)
 	dst.DNSServer = overlay(dst.DNSServer, s.Net.DNS)
 	dst.DTLSProfile = overlay(dst.DTLSProfile, s.DTLS.Profile)
-	dst.ICELocalIP = overlay(dst.ICELocalIP, s.Net.ICELocalIP) // ai-generated (net.ice_local_ip)
+	dst.ICELocalIP = overlay(dst.ICELocalIP, s.Net.ICELocalIP)    // ai-generated (net.ice_local_ip)
+	dst.ICEUDPPorts = overlay(dst.ICEUDPPorts, s.Net.ICEUDPPorts) // ai-generated (net.ice_udp_ports)
 
 	dst.Provider = overlay(dst.Provider, s.Auth.Provider)
 	dst.ProviderToken = overlay(dst.ProviderToken, s.Auth.Token)

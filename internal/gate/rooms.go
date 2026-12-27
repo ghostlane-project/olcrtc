@@ -29,6 +29,9 @@ var (
 	// ErrNoJitsiHost is a run with no Jitsi host to put a room on: none
 	// listed, or none that answered.
 	ErrNoJitsiHost = errors.New("no reachable jitsi host")
+	// ErrJitsiAddress is a host of an override whose addresses cannot be
+	// told, so no log could be cleaned of them. ai-generated: this error.
+	ErrJitsiAddress = errors.New("the address of the jitsi host cannot be told, so it could not be withheld")
 	// ErrPoolRoom is a room pool with no room to take: empty, or the entry
 	// the run lands on is blank or names no room.
 	ErrPoolRoom = errors.New("no room in the pool")
@@ -128,6 +131,27 @@ func hostForms(hosts []string) []string {
 		}
 	}
 	return out
+}
+
+// roomAddresses is every address the host of a room URL resolves to. The
+// error is ErrJitsiAddress alone: the lookup's own quotes the host.
+func roomAddresses(ctx context.Context, room string,
+	lookup func(ctx context.Context, host string) ([]string, error),
+) ([]string, error) {
+	// ai-generated: a host withheld by its addresses too.
+	hosts := jitsiHostList([]string{room})
+	if len(hosts) == 0 {
+		return nil, ErrJitsiAddress
+	}
+	host := hosts[0]
+	if bare, _, err := net.SplitHostPort(host); err == nil {
+		host = bare
+	}
+	found, err := lookup(ctx, host)
+	if err != nil || len(found) == 0 {
+		return nil, ErrJitsiAddress
+	}
+	return found, nil
 }
 
 // JitsiRoom names a fresh room, https://<host>/gate-<12 hex>, on the first
@@ -372,5 +396,5 @@ func (e Endpoint) Secrets() []string {
 			out = append(out, s)
 		}
 	}
-	return out
+	return append(out, e.Withheld...)
 }

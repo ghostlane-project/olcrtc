@@ -6,7 +6,6 @@ package vp8channel
 import (
 	"cmp"
 	"encoding/binary"
-	"math"
 	"sync"
 
 	kcp "github.com/xtaci/kcp-go/v5"
@@ -17,57 +16,67 @@ const (
 	// of the delivery count spans.
 	deliveryBucketMs = 250
 	// minJudgedPushes is the fewest pushed packets a judgement rests on,
-	// and minJudgedFrames the fewest frames they came in: every packet of a
-	// frame shares its fate, so it is the frames that make the evidence.
-	// Sixty-four packets is a frame and a half at full size, and a lane on
-	// a path losing one packet in a hundred read shares of 0.01 and 0.14
-	// off such samples and halved frames it had no reason to.
+	// and minJudgedFrames the fewest frames they came in: where a frame
+	// arrives whole or not at all its packets share one fate, and it is the
+	// frames that make the evidence. Sixty-four packets is a frame and a
+	// half at full size, and a lane on a path losing one packet in a hundred
+	// read shares of 0.01 and 0.14 off such samples and shrank frames it had
+	// no reason to.
 	minJudgedPushes = 64
 	minJudgedFrames = 24
-	// minFramePackets is the fewest KCP packets a capped lane puts in a
-	// frame.
+	// minFramePackets is the fewest KCP packets a dark spell or a cut leaves
+	// a frame. Smaller ones carry less than they save on any path that lets
+	// three packets in four through, and a window of repeats does not fit
+	// into frames of one: a transfer that lost its first full frames, one
+	// packet in sixteen on a path that repairs nothing, stood still for half
+	// a minute in them.
 	minFramePackets = 4
-	// What a frame of k packets carries through a path that loses one in n
-	// goes as k*q^(1.17k), whose peak sits at a delivered share of 1/e:
-	// aiming higher than that trades away more in frame size than it wins
-	// back in deliveries, and on the 1-3% paths aiming at 65% measured
-	// 30-45% slower than no cap at all. So a lane shrinks its frames only
-	// once two judgements in a row read well under the peak, and aims a
-	// little over it. Under darkShare next to nothing got through: a relay
-	// that stopped forwarding, which the lane's dark spells deal with, not
-	// loss. What a lane pushed before it came back from a dark spell is not
-	// weighed at all (forget).
-	darkShare  = 0.02
-	lossyShare = 0.25
-	aimShare   = 0.40
-	// frameGrowBuckets is how long a capped lane goes between raising the
-	// cap a quarter while its readings are not lossy, in buckets. A cap
-	// that only grew on a share the aim never reaches would be permanent,
-	// and a cap set on a burst of bad luck would cost the rest of the
-	// session; growing until the readings turn lossy and shrinking back
-	// keeps a lane around the peak instead, and the curve is flat enough
-	// there that the cycle costs a few per cent.
-	frameGrowBuckets = 8
 
-	// What tells a path whose loss follows the lane's rate from one whose
-	// loss is chance: a shrink of the frames should lift the answered share
-	// to share^(new/old) on a chancy path, and changes nothing on a rate
-	// limited one (a policer or shaper drops by rate, whatever the frame
-	// size). A shrink that buys less than rateGain of the predicted lift,
-	// rateSuspects judgements in a row, hands the lane's rate to pace
-	// (issue #61: on a tbf capped path the frame cap settles at a delivered
-	// share of about the aim, half of what is written is retransmission,
-	// and a 10 Mbit/s limit carried 1.1-1.4 Mbit/s; a static rate ceiling
-	// carried 0.8-0.9 of 3 Mbit/s at 1.5% loss).
-	rateGain     = 0.6
-	rateSuspects = 2
-	// While pace owns the lane's rate, the frames run full: a policer loses
-	// nothing to frame size. Two readings under rateCutShare after a cut
-	// that held means the lane overran the rate again as it grew (or the
-	// rate itself fell) and it is cut back to what is delivered; readings
-	// at or over rateHealthyShare probe no cut and let pace grow on.
-	rateCutShare     = 0.6
-	rateHealthyShare = 0.85
+	// A peer that puts every frame together and reads them in order holds
+	// what follows a lost packet until its repair is in, and only so much of
+	// it: 256 packets in this package (reorderWindow), and the clients before
+	// this rule took no repair more than 100 packets behind the newest. At
+	// sixty full frames a second that is 80 ms and 30, less than a repair
+	// takes, so the frame is given up, and KCP resends its packets into the
+	// next full frame. Such a peer keeps up with so many packets and no more,
+	// as a policer lets so many through: over that number the answered share
+	// falls as the frames grow, what comes back of a frame stays what it was,
+	// and the transfer slows long before that, because KCP waits for the few
+	// packets that were lost over and over. On a path that loses three packets
+	// in a hundred, twice, with a round trip of 100 ms, frames of 16 packets
+	// carried 5.8 to 6.4 Mbit/s and full ones 0.7 to 1.9, with the share at
+	// 0.95 and at 0.4.
+	//
+	// So two judgements in a row under lossyShare cut the frames to what came
+	// back of them, firstCut of it where they were full: of full frames more
+	// comes back than the peer keeps up with, half of it twice. A capped lane
+	// is held tighter, to cappedShare, since past the edge a packet more costs
+	// more than it carries.
+	lossyShare  = 0.75
+	cappedShare = 0.9
+	firstCut    = 0.8
+	// A path that loses the same share whatever the frames are is not helped
+	// by smaller ones: a peer that reads every packet of a frame by itself,
+	// on a relay that repairs nothing, answers 0.83 at five packets lost in a
+	// hundred, and a lane that kept cutting for it went from 14.7 Mbit/s to
+	// 1.3. So a cut is on trial: unless it brings back cutGain of what was
+	// missing it is taken back, and what the smaller frames read is what the
+	// shares are measured by for the next flatBuckets. Where next to nothing
+	// got through, twice as much is enough: a line of half a megabit answers
+	// two in a hundred of full frames and a fifth of the smallest, and the
+	// frames went back to full for it, thirty times what it carries.
+	cutGain     = 1.0 / 3
+	flatBuckets = 120
+	// A capped lane whose cap holds data back raises it by a quarter after
+	// raiseBuckets, and that is on trial as well: one lossy judgement takes it
+	// back, and the next raise waits twice as long, up to maxRaiseBuckets.
+	raiseBuckets    = 4
+	maxRaiseBuckets = 64
+	// Losses come in bursts, a phone between two cells, and leave a path as
+	// good as it was. Frames of a size that read cleanShare until the losses
+	// came go back to it with the first judgement that reads so again, once:
+	// if the losses are still there it takes the raises.
+	cleanShare = 0.95
 
 	// kcpTSOff is where the timestamp sits in a KCP segment header.
 	kcpTSOff = 8
@@ -79,20 +88,25 @@ const (
 // alive at the wrap fall behind the newest one acknowledged, every bucket
 // after it is judged before its acknowledgements are in, and the lane caps
 // its frames on a path that loses nothing.
+//
+// Only what this end pushed moves it. The stamps that come back are what their
+// sender wrote there.
 type stampClock struct {
 	newest int64
 	seen   bool
 }
 
-// unwrap is ts on the rising count.
-func (c *stampClock) unwrap(ts uint32) int64 {
+// at is ts on the rising count.
+func (c *stampClock) at(ts uint32) int64 {
 	if !c.seen {
-		c.newest, c.seen = int64(ts), true
-		return c.newest
+		return int64(ts)
 	}
-	at := c.newest + int64(int32(ts-uint32(c.newest))) //nolint:gosec // the signed difference is the point
-	c.newest = max(c.newest, at)
-	return at
+	return c.newest + int64(int32(ts-uint32(c.newest))) //nolint:gosec // the signed difference is the point
+}
+
+// pushed moves the count on to ts, the stamp of a push.
+func (c *stampClock) pushed(ts uint32) {
+	c.newest, c.seen = max(c.newest, c.at(ts)), true
 }
 
 // deliveryTrack counts the packets with a push a conn sends and the packets
@@ -116,269 +130,286 @@ type deliveryTrack struct {
 // deliveryBucket is one bucket of the count; id is the unwrapped timestamp
 // over deliveryBucketMs plus one, zero for an unused bucket.
 type deliveryBucket struct {
-	id                   int64
-	pushes, acks, frames int
+	id int64
+	delivery
 }
 
-// count adds pushes, acknowledgements and frames under the push timestamp ts
-// and returns its bucket. An acknowledgement for a bucket already judged or
-// reused is dropped.
-func (t *deliveryTrack) count(ts uint32, pushes, acks, frames int) int64 {
+// delivery is what became of the packets of some frames: the packets with a
+// push that went out, the packets of acknowledgements that came back for them,
+// and the frames they went out in. sizes is the sum of every push's own frame
+// size, so sizes over pushes is the frame the average packet went out in: the
+// many small frames between the pages of a browser say nothing of how the big
+// ones fare.
+type delivery struct {
+	pushes, acks, frames, sizes int
+}
+
+// add adds what became of other frames.
+func (d *delivery) add(o delivery) {
+	d.pushes += o.pushes
+	d.acks += o.acks
+	d.frames += o.frames
+	d.sizes += o.sizes
+}
+
+// share is the share of the pushed packets that got through and back.
+func (d *delivery) share() float64 { return float64(d.acks) / float64(d.pushes) }
+
+// fills reports whether d is enough for so many judgements.
+func (d *delivery) fills(judgements int) bool {
+	return d.pushes >= judgements*minJudgedPushes && d.frames >= judgements*minJudgedFrames
+}
+
+// frame is how many packets the frame of the average packet held.
+func (d *delivery) frame() float64 { return float64(d.sizes) / float64(d.pushes) }
+
+// count adds d under the push timestamp ts and returns its bucket. An
+// acknowledgement for a time nothing was pushed at yet, or for a bucket
+// already judged or reused, is dropped.
+func (t *deliveryTrack) count(ts uint32, d delivery) int64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	id := t.clock.unwrap(ts)/deliveryBucketMs + 1
-	if acks > 0 && id > t.newestAck {
-		t.newestAck = id
+	if d.pushes > 0 {
+		t.clock.pushed(ts)
+	}
+	at := t.clock.at(ts)
+	id := at/deliveryBucketMs + 1
+	if !t.clock.seen || at < 0 || at > t.clock.newest {
+		return id
+	}
+	if d.acks > 0 {
+		t.newestAck = max(t.newestAck, id)
 	}
 	b := &t.buckets[id%int64(len(t.buckets))]
 	if b.id != id {
-		if pushes == 0 || id < b.id {
+		if d.pushes == 0 || id < b.id {
 			return id
 		}
 		*b = deliveryBucket{id: id}
 	}
-	b.pushes += pushes
-	b.acks += acks
-	b.frames += frames
+	b.add(d)
 	return id
 }
 
 // take clears the buckets that have all they are going to get, those from
-// before the one in front of the newest acknowledged, and returns the pushes
-// and acknowledgements of those from the bucket id from on.
-func (t *deliveryTrack) take(from int64) (int, int, int) {
+// before the one in front of the newest acknowledged, and returns what those
+// from the bucket id from on hold.
+func (t *deliveryTrack) take(from int64) delivery {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	var d delivery
 	if t.newestAck == 0 {
-		return 0, 0, 0
+		return d
 	}
-	pushes, acks, frames, before := 0, 0, 0, t.newestAck-1
 	for i := range t.buckets {
 		b := &t.buckets[i]
-		if b.id == 0 || b.id >= before {
+		if b.id == 0 || b.id >= t.newestAck-1 {
 			continue
 		}
 		if b.id >= from {
-			pushes += b.pushes
-			acks += b.acks
-			frames += b.frames
+			d.add(b.delivery)
 		}
 		*b = deliveryBucket{}
 	}
-	return pushes, acks, frames
+	return d
 }
 
-// frameCap is the most KCP packets a data lane puts in one frame. A frame
-// reaches the peer only when every RTP packet of it does, so on a path that
-// loses one packet in twenty-five a full frame of fifty is lost seven times
-// in eight, and every segment in it with it: KCP resends the same segments
-// in the same full frames, backs their timeouts off each time, and the
-// transfer crawls while the small control frames still get through.
+// frameCap is the most KCP packets a data lane puts in one frame: what the
+// path and the peer keep up with, where that is less than a full frame.
 type frameCap struct {
-	// limit is the cap, zero for none. newest is the newest bucket a push
-	// went out in, and since the first bucket whose pushes went out under
-	// the current limit. pushes and acks are the evidence gathered since.
-	limit                int
-	newest, since        int64
-	grownAt              int64
-	pushes, acks, frames int
-	// lossy is whether the last judgement read under lossyShare. One such
-	// reading is a run of bad luck as often as it is a lossy path, and
-	// halving the frames for it costs seconds of growing back.
-	lossy bool
-	// rateKept is whether the lane's rate was handed to pace: the loss read
-	// as following the lane's rate rather than chance, the frames run full,
-	// and the judgements watch the share for cuts. suspects counts the
-	// judgements that read like rate loss in a row, and predShare and
-	// predLimit are the reading and the frame cap the prediction of the
-	// next reading is made from.
-	rateKept  bool
-	suspects  int
-	predShare float64
-	predLimit int
-	predReady bool
+	// limit is the cap, zero for none, in force since the bucket changedAt.
+	// newest is the newest bucket a push went out in, and since the first one
+	// whose pushes all went out under the current limit. seen is the evidence
+	// gathered from there.
+	limit         int
+	newest, since int64
+	changedAt     int64
+	seen          delivery
+	// held is whether the cap left data queued since it last changed: one
+	// that did not is not raised, so a lane that went quiet does not start its
+	// next transfer over the edge.
+	held bool
+	// lossy is what the last judgement of this size saw if it read as lossy,
+	// and clean whether any has read clean. One lossy reading is a run of bad
+	// luck as often as it is a lossy path.
+	lossy delivery
+	clean bool
+	// triedFrom is the size a change on trial was made from, more than the
+	// cap for a cut and less for a raise, zero with none on trial. cutShare is
+	// the share a cut was made at, and wait what the next raise waits, zero
+	// for raiseBuckets.
+	triedFrom int
+	cutShare  float64
+	wait      int64
+	// home is the size that read clean until the losses came, zero for none.
+	home int
+	// flat is the share smaller frames read when they did not help, or the
+	// smallest ones, what the path answers whatever their size, taken for that
+	// until flatUntil.
+	flat      float64
+	flatUntil int64
 }
 
 // pushed counts a packet with a push that went out under timestamp ts.
 func (f *frameCap) pushed(track *deliveryTrack, ts uint32) {
-	f.newest = track.count(ts, 1, 0, 0)
+	f.newest = max(f.newest, track.count(ts, delivery{pushes: 1}))
 }
 
-// wrote counts the frame those pushes went out in, under the timestamp of
+// wrote counts the frame packets pushes went out in, under the timestamp of
 // its last one.
-func (f *frameCap) wrote(track *deliveryTrack, ts uint32) {
-	track.count(ts, 0, 0, 1)
+func (f *frameCap) wrote(track *deliveryTrack, ts uint32, packets int) {
+	track.count(ts, delivery{frames: 1, sizes: packets * packets})
 }
 
 // forget drops the evidence gathered so far, and what was pushed before now:
 // the lane came back from a dark spell, which says nothing of how lossy the
-// path is. The rate stays where it is: darkness caps it its own way, and a
-// lane whose rate pace already owns keeps owning it.
+// path is. A change on trial stands.
 func (f *frameCap) forget() {
-	f.pushes, f.acks, f.frames, f.lossy, f.since = 0, 0, 0, false, f.newest+1
-	f.suspects, f.predReady = 0, false
+	f.seen, f.lossy, f.since, f.triedFrom = delivery{}, delivery{}, f.newest+1, 0
 }
 
 // halve halves the cap, down to minFramePackets, as the lane goes dark, and
-// reports whether it changed. On a path that loses one packet in twelve
-// next to no full frame gets through, the lane goes dark before a share
-// could be weighed, and halving is what lets one be: frames half the size
-// come back several times as often. A relay that stopped forwarding for
-// being over its budget takes smaller frames just as well, and the cap
-// grows back once they come back clean. A lane whose rate pace owns keeps
-// its frames full: darkness cuts the pace its own way when it ends, and the
-// rate loss that put the lane here loses nothing to frame size.
+// reports whether it changed. Where next to no full frame gets through the
+// lane goes dark before a share could be weighed, and halving is what lets one
+// be. A relay that stopped forwarding for being over its budget takes smaller
+// frames just as well, and the cap grows back from there, a quarter at a time,
+// once they come back clean: what read clean before the spell says nothing now.
 func (f *frameCap) halve(full int) bool {
-	if f.rateKept {
-		return false
-	}
-	limit := max(cmp.Or(f.limit, full)/2, minFramePackets)
-	changed := limit != f.limit
-	f.limit, f.grownAt = limit, f.newest
+	before := f.limit
+	f.set(max(cmp.Or(before, full)/2, minFramePackets), full)
+	f.home, f.wait = 0, 0
 	f.forget()
-	return changed
+	return f.limit != before
 }
 
-// capVerdict is what a judgement tells the lane to do about the frame cap
-// and the rate.
-type capVerdict int
-
-const (
-	// verdictNone leaves everything as it is.
-	verdictNone capVerdict = iota
-	// verdictFrames changed the frame cap: the lane resizes its window.
-	verdictFrames
-	// verdictRate read the loss as following the lane's rate, not chance:
-	// the lane hands its rate to pace at what was delivered, and the frames
-	// run full again.
-	verdictRate
-	// verdictRateCut is a cut of that rate after an overrun: the lane paces
-	// at what was delivered again.
-	verdictRateCut
-)
+// set puts a cap in force, none at full or over it.
+func (f *frameCap) set(limit, full int) {
+	if limit >= full {
+		limit = 0
+	}
+	f.limit, f.since, f.changedAt = limit, f.newest+1, f.newest
+	f.held, f.lossy, f.clean, f.triedFrom = false, delivery{}, false, 0
+}
 
 // judge weighs what came back of the packets whose answers are all in
-// (deliveryTrack), and changes the cap when there is enough of it: while two
-// judgements in a row read under lossyShare, down to what should bring back
-// aimShare, at most half of it; otherwise a quarter up every
-// frameGrowBuckets, to full, the packets a sample holds, which lifts it. A
-// shrink that does not lift the share as the chancy model predicts, twice
-// running, hands the lane's rate to pace instead (verdictRate); once it
-// holds the rate, a share that falls under rateCutShare twice after a cut
-// that held cuts it again (verdictRateCut). It returns the share judged and
-// the verdict.
-func (f *frameCap) judge(track *deliveryTrack, full int) (float64, capVerdict) {
-	pushes, acks, frames := track.take(f.since)
-	f.pushes, f.acks, f.frames = f.pushes+pushes, f.acks+acks, f.frames+frames
-	if f.pushes < minJudgedPushes || f.frames < minJudgedFrames {
-		return 0, verdictNone
+// (deliveryTrack) and changes the cap when there is enough of it. full is how
+// many packets a sample holds. It returns the share judged and whether the cap
+// changed.
+func (f *frameCap) judge(track *deliveryTrack, full int) (float64, bool) {
+	f.seen.add(track.take(f.since))
+	size, need := cmp.Or(f.limit, full), 1
+	if f.triedFrom > size {
+		need = 2
 	}
-	share := float64(f.acks) / float64(f.pushes)
-	f.pushes, f.acks, f.frames = 0, 0, 0
-	if f.rateKept {
-		return f.judgeKept(share)
+	if !f.seen.fills(need) {
+		return 0, false
 	}
-	return f.judgeFrames(share, full)
+	if f.triedFrom > size && !f.helps(f.seen.share()) && !f.seen.fills(2*need) {
+		return 0, false // it decides over a cut for the next half a minute
+	}
+	d, before := f.seen, f.limit
+	f.seen = delivery{}
+	if d.acks == 0 {
+		// A relay that stopped forwarding for a while, and no loss: the lane's
+		// dark spells deal with that.
+		f.lossy = delivery{}
+		return 0, false
+	}
+	f.weigh(&d, size, full)
+	return d.share(), f.limit != before
 }
 
-// judgeFrames is the chancy path of a judgement: shrink and grow the frames
-// by the model, and watch a shrink for the lift it promised (see rateGain).
-func (f *frameCap) judgeFrames(share float64, full int) (float64, capVerdict) {
-	lossyBefore := f.lossy
-	f.lossy = share >= darkShare && share < lossyShare
-	limit := f.limit
-	switch {
-	case share < darkShare:
-		f.suspects = 0
-		f.predReady = false
-		return share, verdictNone
-	case f.lossy && lossyBefore:
-		if f.suspects >= rateSuspects {
-			f.handRateToPace()
-			return share, verdictRate
-		}
-		if f.predReady && limit > 0 {
-			predicted := math.Pow(f.predShare, float64(limit)/float64(f.predLimit))
-			if share < predicted*rateGain {
-				f.suspects++
-			} else {
-				f.suspects = 0
-			}
-		}
-		f.predShare, f.predLimit, f.predReady = share, cmp.Or(limit, full), true
-		limit = shrunk(cmp.Or(limit, full), share)
-	case limit > 0 && !f.lossy && f.newest-f.grownAt >= frameGrowBuckets:
-		limit += max(limit/4, 1)
-		if limit >= full {
-			limit = 0
-		}
-		f.suspects, f.predReady = 0, false
+// weigh decides over the cap by what became of frames of up to size packets.
+func (f *frameCap) weigh(d *delivery, size, full int) {
+	line, best := cappedShare, f.best()
+	if f.limit == 0 {
+		line = lossyShare
 	}
-	if limit == f.limit {
-		return share, verdictNone
-	}
-	f.limit, f.since, f.grownAt = limit, f.newest+1, f.newest
-	return share, verdictFrames
-}
-
-// judgeKept weighs one reading while pace owns the lane's rate. The frames
-// run full (a rate-limited path loses nothing to frame size) and the share
-// is watched for the rate's own sake: two readings under rateCutShare after
-// the last cut held means the lane overran the rate growing back, and the
-// next cut is advised; readings at or over rateHealthyShare keep it as it
-// is and let pace keep growing.
-func (f *frameCap) judgeKept(share float64) (float64, capVerdict) {
+	// A cap is for the big frames: the losses of small ones it would leave as
+	// they are.
+	share, big := d.share(), 2*d.frame() >= float64(size)
+	clean, from, before := share >= cleanShare*best, f.triedFrom, f.lossy
+	f.triedFrom, f.lossy = 0, delivery{}
+	lossy, raised := big && share < line*best, from > 0 && from < size
 	switch {
-	case share < darkShare:
-		return share, verdictNone // darkness handles its path
-	case share < rateCutShare:
-		f.suspects++
-		if f.suspects >= rateSuspects {
-			f.suspects = 0
-			return share, verdictRateCut
-		}
+	case from > size && !f.helps(share):
+		f.set(from, full)
+		f.home, f.flat, f.flatUntil = 0, share, f.newest+flatBuckets
+	case lossy && raised:
+		f.set(from, full)
+		f.wait = min(2*max(f.wait, raiseBuckets), maxRaiseBuckets)
+	case lossy:
+		f.weighLosses(d, before, size, full)
+	case share >= cleanShare && f.home > size:
+		f.set(f.home, full)
+		f.home = 0
 	default:
-		f.suspects = 0
+		f.clean = f.clean || big && clean
+		f.raise(size, full, raised)
 	}
-	return share, verdictNone
 }
 
-// handRateToPace is the moment the loss is read as following the lane's
-// rate: the frames are released, the evidence starts over, and the
-// judgements from here on watch the share for the rate's sake.
-func (f *frameCap) handRateToPace() {
-	f.rateKept, f.limit = true, 0
-	f.lossy, f.suspects = false, 0
-	f.predReady = false
-	f.pushes, f.acks, f.frames = 0, 0, 0
-	f.since, f.grownAt = f.newest+1, f.newest
-}
-
-// handBackToFrames is pace lifting the lane's rate cap: the judgements go
-// back to weighing frame sizes, starting from what the path answers now.
-func (f *frameCap) handBackToFrames() {
-	if !f.rateKept {
+// weighLosses cuts the frames, of up to size packets now, once the judgement
+// before this one was lossy as well. The smallest frames are not cut: what the
+// path answers of them it answers of any, and the raises are measured by that.
+func (f *frameCap) weighLosses(d *delivery, before delivery, size, full int) {
+	f.lossy = *d
+	if before.pushes == 0 {
 		return
 	}
-	f.rateKept, f.suspects, f.predReady = false, 0, false
-	f.pushes, f.acks, f.frames = 0, 0, 0
-	f.since, f.grownAt = f.newest+1, f.newest
+	d.add(before)
+	if size > minFramePackets {
+		f.cut(d, size, full)
+	} else {
+		f.lossy, f.flat, f.flatUntil = delivery{}, d.share(), f.newest+flatBuckets
+	}
 }
 
-// shrunk is the frame size that should bring back aimShare of the pushed
-// packets where frames of limit packets brought back share: every packet of
-// a frame has to get through, so the share falls as a power of the size.
-// It is at most half of limit and at least minFramePackets.
-func shrunk(limit int, share float64) int {
-	aim := float64(limit) * math.Log(aimShare) / math.Log(share)
-	return max(min(int(aim), limit/2), minFramePackets)
+// helps reports whether a share is worth the cut on trial.
+func (f *frameCap) helps(share float64) bool {
+	return share >= min(f.cutShare+(1-f.cutShare)*cutGain, 2*f.cutShare)
+}
+
+// best is the share the path can be expected to bring back.
+func (f *frameCap) best() float64 {
+	if f.newest < f.flatUntil {
+		return f.flat
+	}
+	return 1
+}
+
+// raise lets the frames, of up to size packets now, grow by a quarter if the
+// cap has held data back for long enough. worked says that the raise before
+// has just come through its trial.
+func (f *frameCap) raise(size, full int, worked bool) {
+	if worked {
+		f.wait = 0
+	}
+	if f.held && f.newest-f.changedAt >= max(f.wait, raiseBuckets) {
+		f.set(size+max(size/4, 1), full)
+		f.triedFrom = size
+	}
+}
+
+// cut caps the frames, of up to size packets now, at what came back of them.
+func (f *frameCap) cut(d *delivery, size, full int) {
+	back := d.share() * d.frame()
+	if f.limit == 0 {
+		back *= firstCut
+	}
+	if f.clean {
+		f.home = size
+	}
+	f.set(min(max(int(back), minFramePackets), size-1), full)
+	f.triedFrom, f.cutShare, f.wait = size, d.share(), 0
 }
 
 // packetStamp is what stampsOf reads off a KCP packet: the timestamps of its
-// last push and of its last acknowledgement, and whether it has either.
+// last push and of its last acknowledgement, the push's number, and whether it
+// has either.
 type packetStamp struct {
-	push, ack     uint32
-	pushed, acked bool
+	push, pushSN, ack uint32
+	pushed, acked     bool
 }
 
 // stampsOf walks a KCP packet for its packetStamp. kcp-go packs
@@ -390,7 +421,7 @@ func stampsOf(segs []byte) packetStamp {
 		ts := binary.LittleEndian.Uint32(segs[kcpTSOff:])
 		switch segs[kcpCmdOff] {
 		case kcp.IKCP_CMD_PUSH:
-			st.push, st.pushed = ts, true
+			st.push, st.pushSN, st.pushed = ts, binary.LittleEndian.Uint32(segs[kcpSNOff:]), true
 		case kcp.IKCP_CMD_ACK:
 			st.ack, st.acked = ts, true
 		}

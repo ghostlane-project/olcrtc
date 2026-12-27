@@ -21,6 +21,13 @@ func TestEngineConfigCarriesTheICELocalIP(t *testing.T) {
 	}
 }
 
+func TestEngineConfigCarriesTheICEUDPPorts(t *testing.T) {
+	ports := engine.PortRange{Low: 30000, High: 39999}
+	if got := engineConfig(Config{ICEUDPPorts: ports}, engine.Credentials{}, nil).ICEUDPPorts; got != ports {
+		t.Fatalf("ICEUDPPorts = %+v, want %+v", got, ports)
+	}
+}
+
 // Every carrier builds its pion settings through the session's helper
 // (engine.Config.Pion().Options or a PionSession it was handed), so a session
 // field such as the ICE local IP reaches every carrier and none is left behind.

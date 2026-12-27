@@ -64,7 +64,7 @@ sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapf
 Either run it straight from GitHub:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ghostlane-project/olcrtc/v0.20.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ghostlane-project/olcrtc/v0.21.0/install.sh | bash
 ```
 
 Or clone the repository first, if you want the source next to it:
@@ -88,7 +88,7 @@ The script installs podman if needed, clones the current code, builds the binary
 
 | Flag | What it does |
 |---|---|
-| `--branch=<ref>` | Build another tag or branch instead of the release the script belongs to (`v0.20.0`); the same ref is used for the copy of the script a `curl \| bash` run fetches. `OLCRTC_REF` does the same. If a newer tag is already installed the script stops; `OLCRTC_ALLOW_DOWNGRADE=1` allows going back |
+| `--branch=<ref>` | Build another tag or branch instead of the release the script belongs to (`v0.21.0`); the same ref is used for the copy of the script a `curl \| bash` run fetches. `OLCRTC_REF` does the same. If a newer tag is already installed the script stops; `OLCRTC_ALLOW_DOWNGRADE=1` allows going back |
 | `--no-cache` | Purge the Go cache (`~/.cache/olcrtc`) before building - rebuild from scratch |
 
 ```sh
@@ -183,11 +183,11 @@ Then the script asks for width/height, QR error correction, fragment size (or ti
 ### Transport settings (vp8channel only)
 
 ```
-VP8 FPS [default: 25]:
-VP8 batch size (frames per tick) [default: 1]:
+VP8 FPS [default: 60]:
+VP8 batch size (packets per tick) [default: 64]:
 ```
 
-Press Enter if `25` and `1` are fine.
+Press Enter if `60` and `64` are fine: together they bound the speed of one client, about 28 Mbit/s.
 
 ### Transport settings (seichannel only)
 
@@ -235,7 +235,7 @@ On your machine (home PC, laptop):
 > Prefer a ready-made Android client? Use [owenewans/owenclave](https://github.com/owenewans/owenclave) ([src.owenewans.org/owenrtc](https://src.owenewans.org/owenrtc)) - it reads the `olcrtc://` URI and subscriptions directly, no binary needed. The steps below run the native `cnc` binary (SOCKS5 only).
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ghostlane-project/olcrtc/v0.20.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ghostlane-project/olcrtc/v0.21.0/install.sh | bash
 ```
 
 Pick **2) client** when asked for the mode. From a clone, run `./install.sh` instead.

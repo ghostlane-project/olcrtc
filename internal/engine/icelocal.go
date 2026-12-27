@@ -36,11 +36,12 @@ var (
 type PionSession struct {
 	DTLSProfile DTLSProfile
 	LocalIP     netip.Addr
+	UDPPorts    PortRange
 }
 
 // Pion returns the session's part of the pion settings.
 func (c Config) Pion() PionSession {
-	return PionSession{DTLSProfile: c.DTLSProfile, LocalIP: c.ICELocalIP}
+	return PionSession{DTLSProfile: c.DTLSProfile, LocalIP: c.ICELocalIP, UDPPorts: c.ICEUDPPorts}
 }
 
 // Options is a carrier's own options with the session's fields filled in. It
@@ -49,6 +50,7 @@ func (c Config) Pion() PionSession {
 func (p PionSession) Options(o PionSettingsOptions) PionSettingsOptions {
 	o.DTLSProfile = p.DTLSProfile
 	o.LocalIP = p.LocalIP
+	o.UDPPorts = p.UDPPorts
 	return o
 }
 

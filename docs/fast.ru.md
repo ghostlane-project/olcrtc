@@ -64,7 +64,7 @@ sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapf
 Можно запустить прямо с GitHub:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ghostlane-project/olcrtc/v0.20.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ghostlane-project/olcrtc/v0.21.0/install.sh | bash
 ```
 
 Или сначала склонировать репозиторий, если хочется иметь исходники рядом:
@@ -88,7 +88,7 @@ cd olcrtc
 
 | Флаг | Что делает |
 |---|---|
-| `--branch=<ref>` | Собрать другой тег или ветку вместо релиза, к которому относится скрипт (`v0.20.0`); тот же ref берётся и для копии скрипта при запуске через `curl \| bash`. Переменная `OLCRTC_REF` делает то же. Если уже установлен более новый тег, скрипт остановится; `OLCRTC_ALLOW_DOWNGRADE=1` разрешает откат |
+| `--branch=<ref>` | Собрать другой тег или ветку вместо релиза, к которому относится скрипт (`v0.21.0`); тот же ref берётся и для копии скрипта при запуске через `curl \| bash`. Переменная `OLCRTC_REF` делает то же. Если уже установлен более новый тег, скрипт остановится; `OLCRTC_ALLOW_DOWNGRADE=1` разрешает откат |
 | `--no-cache` | Очистить Go-кеш (`~/.cache/olcrtc`) перед сборкой - пересобрать с нуля |
 
 ```sh
@@ -183,11 +183,11 @@ Enter choice [1-2, default: 1]:
 ### Параметры транспорта (только vp8channel)
 
 ```
-VP8 FPS [default: 25]:
-VP8 batch size (frames per tick) [default: 1]:
+VP8 FPS [default: 60]:
+VP8 batch size (packets per tick) [default: 64]:
 ```
 
-Жми Enter, если устраивают `25` и `1`.
+Жми Enter, если устраивают `60` и `64`: вместе они ограничивают скорость одного клиента, это около 28 Мбит/с.
 
 ### Параметры транспорта (только seichannel)
 
@@ -235,7 +235,7 @@ uri: olcrtc://jitsi?datachannel@https://meet.example.org/olcrtc-xxxxxxxx#<key>$o
 > Хочешь готовый Android-клиент? Возьми [owenewans/owenclave](https://github.com/owenewans/owenclave) ([src.owenewans.org/owenrtc](https://src.owenewans.org/owenrtc)) - он читает URI `olcrtc://` и подписки напрямую, без бинарника. Ниже - запуск нативного бинарника `cnc` (только SOCKS5).
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ghostlane-project/olcrtc/v0.20.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ghostlane-project/olcrtc/v0.21.0/install.sh | bash
 ```
 
 Выбери **2) client**, когда спросят режим. Из клона запусти `./install.sh`.

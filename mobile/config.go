@@ -28,7 +28,7 @@ const (
 	defaultDNSServer        = "8.8.8.8:53"
 	defaultSOCKSHost        = "127.0.0.1"
 	defaultSOCKSPort        = 1080
-	defaultVP8FPS           = 30
+	defaultVP8FPS           = 60
 	defaultVP8BatchSize     = 64
 	defaultSEIFPS           = 30
 	defaultSEIBatchSize     = 64

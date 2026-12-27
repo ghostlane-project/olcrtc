@@ -33,6 +33,10 @@ func Run(ctx context.Context, cfg Config) error {
 	if hostErr := engine.CheckLocalIP(localIP, protected); hostErr != nil {
 		return hostErr //nolint:wrapcheck // the error names the key and the address
 	}
+	// ai-generated: a range nobody can read must not become "any port".
+	if _, portsErr := engine.ParseICEUDPPorts(cfg.ICEUDPPorts); portsErr != nil {
+		return portsErr //nolint:wrapcheck // the error names the key and the value
+	}
 	RegisterDefaults()
 	prepared, err := prepareRunConfig(cfg)
 	if err != nil {
@@ -106,7 +110,8 @@ func runServer(
 		UDPDisabled: cfg.UDPDisabled, UDPMaxFlows: cfg.UDPMaxFlows,
 		DNSServer: cfg.DNSServer, StatsAllowNonLoopback: cfg.StatsAllowNonLoopback,
 		DTLSProfile: engine.DTLSProfile(cfg.DTLSProfile), Resolver: cfg.Resolver,
-		ICELocalIP:     iceLocalIP(cfg), // ai-generated (net.ice_local_ip)
+		ICELocalIP:     iceLocalIP(cfg),  // ai-generated (net.ice_local_ip)
+		ICEUDPPorts:    iceUDPPorts(cfg), // ai-generated (net.ice_udp_ports)
 		SOCKSProxyAddr: cfg.SOCKSProxyAddr, SOCKSProxyPort: cfg.SOCKSProxyPort,
 		SOCKSProxyUser: cfg.SOCKSProxyUser, SOCKSProxyPass: cfg.SOCKSProxyPass,
 		TransportOptions: opts, Engine: cfg.Engine, URL: cfg.URL, Token: cfg.Token,
@@ -242,4 +247,11 @@ func waitSessionRestart(ctx context.Context, delay time.Duration) error {
 func iceLocalIP(cfg Config) netip.Addr {
 	addr, _ := engine.ParseICELocalIP(cfg.ICELocalIP) // refused in Run
 	return addr
+}
+
+// iceUDPPorts is the session's net.ice_udp_ports as a range; Run has refused a
+// bad value before any mode starts. ai-generated (net.ice_udp_ports).
+func iceUDPPorts(cfg Config) engine.PortRange {
+	ports, _ := engine.ParseICEUDPPorts(cfg.ICEUDPPorts) // refused in Run
+	return ports
 }

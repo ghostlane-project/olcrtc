@@ -15,9 +15,10 @@ const (
 	// each held in a full-MTU buffer whether the packet filled it or not:
 	// 2 MB at the upload peak of the phone profile, the single largest item
 	// in that burst. The data on our tracks is KCP, which retransmits on its
-	// own, so an answered NACK only ever saves KCP a round trip; 256 packets
-	// is most of a second at the SFU's ceiling, more than any NACK arrives
-	// behind. Must be one of the powers of two nack accepts.
+	// own, so an answered NACK only ever saves KCP a round trip. 256 packets
+	// are the newest 80 ms of a full lane, which writes 3200 a second: enough
+	// for a relay up to 50 ms of round trip away, and the losses in front of
+	// one further off are KCP's. Must be one of the powers of two nack accepts.
 	constrainedNackResponderSize = 256
 
 	// nackInterval is how often this side asks the relay for the packets that
