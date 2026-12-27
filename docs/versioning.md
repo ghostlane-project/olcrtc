@@ -48,6 +48,7 @@ full list.
 
 | Version | Commit | Date | Ships in |
 |---|---|---|---|
+| v0.21.0 | `d7931630` | 2026-12-27 | a server build, `v0.21.0` (`vp8channel` at twice the rate: sixty frames a second by default, every packet of a frame read by itself, a send window that follows the line in front of the peer; `net.ice_udp_ports` for a host whose firewall lets in one range of ports; a dion end put out of the call while its media comes up rejoins; the install script's default build, #98 to #101) |
 | v0.20.0 | `04e465c9` | 2026-12-24 | a server build, `v0.20.0` (a new carrier: Bitrix24, `bitrix24` over `datachannel`: the server hosts a conference with a token pair it is handed, clients join it as guests; the install script's default build, #96) |
 | v0.19.0 | `ff6a3511` | 2026-12-20 | the install script's default build (`install.sh` downloads no helper binary and writes the config 0600; the signalling WebSockets of dion, maxcalls and vkcalls have an 8 MiB read limit; the egress policy also refuses the host's own interface addresses, #94) |
 | v0.18.0 | `8e99b6fc` | 2026-12-18 | a server build, `v0.18.0` (a new carrier: VK Teams, `vkteams` over `vp8channel`, also accepted as `myteam`; both ends join as guests with the call's join link, #90, #91) |
@@ -68,6 +69,11 @@ same engine. v0.11.1 is v0.11.0 with changes to the gate and the tests only.
 
 ## Release notes that need an action
 
+- **v0.21.0**: none is required; old and new ends work together. On a host
+  whose firewall lets in one range of UDP ports, name it in
+  `net.ice_udp_ports`: a DION call whose ports are refused goes through a
+  relay. A config that sets `vp8.fps: 30` keeps thirty frames a second; take
+  the line out for the new default of sixty.
 - **v0.19.0**: a server whose `stats.listen` is not a loopback address (or is
   malformed) now stops at start with an error, where it used to log and keep
   running. Set `stats.allow_non_loopback: true` to keep a non-loopback address.
