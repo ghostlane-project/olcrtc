@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -30,6 +31,7 @@ import (
 const (
 	fakeBitrix        = "https://acme.bitrix24.ru/video/abcd1234"
 	fakeSession       = "PHPSESSID=fake-session-0001"
+	fakeStored        = "fake-stored-login-0001"
 	fakeSessid        = "0123456789abcdef0123456789abcdef"
 	fakeRenewed       = "fedcba9876543210fedcba9876543210"
 	fakeChat          = "9301357"
@@ -95,9 +97,9 @@ func TestS8DoesNotApplyToBitrix24(t *testing.T) {
 	}
 }
 
-func TestBitrix24IsNotInTheDefaultWalk(t *testing.T) {
-	if slices.Contains(localProviders(), "bitrix24") {
-		t.Fatalf("localProviders = %v, want bitrix24 walked only when named", localProviders())
+func TestBitrix24IsInTheDefaultWalk(t *testing.T) {
+	if !slices.Contains(localProviders(), "bitrix24") {
+		t.Fatalf("default walk %v lacks bitrix24", localProviders())
 	}
 }
 
@@ -121,8 +123,13 @@ type fakePortal struct {
 	refuse int
 	// stalls is how many page requests stop part of the way.
 	stalls atomic.Int32
+	// lapsed says the session's PHP part has run out: the portal signs its
+	// user in by the stored login, and a request that does not bring the
+	// session the portal has just started gets another one.
+	lapsed bool
 
 	mu     sync.Mutex
+	starts int // sessions started while lapsed
 	mints  int
 	seen   []string // the CSRF header of each getCallToken
 	broken []string // requests that are not what the portal expects
@@ -145,6 +152,10 @@ func (f *fakePortal) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.lapsed {
+		f.serveLapsed(w, r)
+		return
+	}
 	cookie := r.Header.Get("Cookie")
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/video/abcd1234":
@@ -157,6 +168,51 @@ func (f *fakePortal) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		f.broken = append(f.broken, r.Method+" "+r.URL.Path)
 		w.WriteHeader(http.StatusTeapot)
+	}
+}
+
+// serveLapsed is the portal once the PHP part of the session has run out, as
+// measured on 2026-12-27: the stored login signs in every request, and only a
+// request with the cookie of a started session stays in it.
+func (f *fakePortal) serveLapsed(w http.ResponseWriter, r *http.Request) {
+	own := func(name string) string {
+		if c, err := r.Cookie(name); err == nil {
+			return c.Value
+		}
+		return ""
+	}
+	start := func(kind string) string {
+		f.starts++
+		id := fmt.Sprintf("fake-%s-%04d", kind, f.starts)
+		http.SetCookie(w, &http.Cookie{
+			Name: "PHPSESSID", Value: id, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		})
+		return id
+	}
+	page := r.Method == http.MethodGet && r.URL.Path == "/video/abcd1234"
+	if page && r.Header.Get("Cookie") == "" { // a guest, with a session of a guest's own
+		start("guest")
+		_, _ = io.WriteString(w, fakeGuestPageBody)
+		return
+	}
+	id := own("PHPSESSID")
+	if strings.HasPrefix(id, "fake-guest-") || own("BITRIX_SM_UIDH") != fakeStored {
+		f.broken = append(f.broken, r.Method+" "+r.URL.Path+" with the guest's session or no stored login")
+	}
+	if !strings.HasPrefix(id, "fake-signed-") {
+		id = start("signed")
+	}
+	csrf := strings.Repeat(id[len(id)-4:], 8)
+	switch {
+	case page:
+		_, _ = io.WriteString(w, fakeGuestPageBody+`{"bitrix_sessid":"`+csrf+`"}`)
+	case r.Header.Get("X-Bitrix-Csrf-Token") != csrf || r.PostFormValue("sessid") != csrf:
+		_, _ = io.WriteString(w, `{"status":"error","errors":[{"code":"invalid_csrf",`+
+			`"customData":{"csrf":"`+csrf+`"}}]}`)
+	default:
+		f.mints++
+		_, _ = io.WriteString(w, `{"status":"success","data":{"callToken":"`+fakeCallToken+
+			`","userToken":"`+fakeUserToken+`"}}`)
 	}
 }
 
@@ -268,6 +324,34 @@ func TestAMintSurvivesAPageThatStalls(t *testing.T) {
 		t.Fatalf("pair %+v after %d stalls left", pair, portal.stalls.Load())
 	}
 	portal.check(t)
+}
+
+// ai-generated: this test. The PHP part of a signed-in session runs out within
+// a day, the stored login beside it lasts a year: a mint with a secret of last
+// week works, because it stays in the session the signed-in page started.
+func TestAMintStaysInTheSessionThePageStarted(t *testing.T) {
+	room, err := authBitrix24.ParseRoom(fakeBitrix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, session := range map[string]string{
+		"the stored login alone":         "BITRIX_SM_UIDH=" + fakeStored,
+		"beside a session that has died": fakeSession + "; BITRIX_SM_UIDH=" + fakeStored,
+	} {
+		portal := startPortal(t)
+		portal.lapsed = true
+		pair, err := mintPair(context.Background(), portal.client(t), room, session)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if pair.CallToken != fakeCallToken || portal.mints != 1 {
+			t.Fatalf("%s: pair %+v after %d mints", name, pair, portal.mints)
+		}
+		if portal.starts != 2 { // the guest's and the signed-in one
+			t.Errorf("%s: the portal started %d sessions, want 2", name, portal.starts)
+		}
+		portal.check(t)
+	}
 }
 
 func TestARefusedSessionNamesTheSecretNotItsValue(t *testing.T) {
@@ -386,8 +470,10 @@ func TestCIHandsTheBitrix24SecretsToEveryGateStep(t *testing.T) {
 			t.Errorf("ci.yml hands %s to %d gate steps, want 3", name, n)
 		}
 	}
-	if strings.Contains(ci, "require GATE_BITRIX24") {
-		t.Error("ci.yml requires a bitrix24 secret before the leg is in the matrix")
+	for _, name := range []string{"GATE_BITRIX24_ROOMS", "GATE_BITRIX24_SESSION"} {
+		if !strings.Contains(ci, "require "+name+" ") {
+			t.Errorf("ci.yml does not require %s, and its leg is in the matrix", name)
+		}
 	}
 }
 
