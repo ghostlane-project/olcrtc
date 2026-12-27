@@ -223,8 +223,8 @@ func (b *reorderBuffer) release(at int, ahead func(*rtp.Packet)) int {
 }
 
 // waits reports whether the packet at `at` may only have overtaken others of
-// its frame: something is missing between it and the frame's start, and no
-// later frame has begun.
+// its frame: no later frame has begun, and something is missing between it and
+// the frame's start, or that says the frame has to be put together.
 func (b *reorderBuffer) waits(at int) bool {
 	for _, later := range b.held[at+1:] {
 		if later.opens {
@@ -236,7 +236,7 @@ func (b *reorderBuffer) waits(at int) bool {
 			return true
 		}
 	}
-	return false
+	return b.held[at].owed
 }
 
 // handOn hands on the packets held from first to last and returns where the
@@ -391,11 +391,81 @@ func (p *vp8Payloader) Payload(mtu uint16, sample []byte) [][]byte {
 }
 
 type vp8FrameState struct {
-	vp8Pkt      codecs.VP8Packet
-	frameBuf    []byte
+	vp8Pkt codecs.VP8Packet
+	frameShares
+}
+
+// frameShares puts the shares of one frame together, in the order of their
+// packets.
+//
+// ai-generated: the type, out of what the two codecs' assemblers had each.
+type frameShares struct {
+	frameBuf []byte
+	// alone is the last share that was read alone, as a frame of its own.
+	alone       []byte
 	lastSeq     uint16
 	haveLastSeq bool
-	frameValid  bool
+	// frameValid is set while frameBuf holds the frame from its first share on.
+	frameValid bool
+	// owed is set once a share of the frame was not read alone: what was in it
+	// comes with the whole frame.
+	owed bool
+}
+
+func (s *frameShares) drop() {
+	s.frameValid = false
+	s.frameBuf = s.frameBuf[:0]
+}
+
+// follow drops what there is of a frame when a packet is missing in front of
+// seq.
+func (s *frameShares) follow(seq uint16) {
+	if s.haveLastSeq && seq != s.lastSeq+1 {
+		s.drop()
+	}
+	s.lastSeq, s.haveLastSeq = seq, true
+}
+
+// add takes a packet's share and returns what can be read with it: the share
+// as a frame of its own, or the whole frame, which it says, or nil. batch is
+// the share without what is behind the frame's batch, and first the
+// transport's view of a frame's first share.
+//
+// A share that was read alone is kept for its frame all the same. A relay that
+// cuts frames anew can have cut out one such share, and the rest of the frame
+// has to be put together.
+func (s *frameShares) add(share, batch []byte, opens, ends bool, first func([]byte) []byte) ([]byte, bool) {
+	own := readAlone(s.alone, batch)
+	if own != nil {
+		s.alone = own
+	}
+	if opens {
+		s.frameBuf = s.frameBuf[:0]
+		s.frameValid, s.owed = true, false
+	}
+	if len(s.frameBuf)+len(share) > maxAssembledFrameSize {
+		// A frame this large is not something the writer can produce, so the
+		// marker bit is never coming. Drop what we have and wait for the next
+		// start-of-partition rather than growing forever.
+		s.drop()
+	}
+	if !s.frameValid {
+		return own, false
+	}
+	s.frameBuf = append(s.frameBuf, share...)
+	owed := own == nil
+	if opens && !ends {
+		own, owed = readFirst(first(s.frameBuf))
+	}
+	s.owed = s.owed || owed
+	if !ends {
+		return own, false
+	}
+	s.frameValid = false
+	if !s.owed {
+		return own, false
+	}
+	return s.frameBuf, true
 }
 
 // edges reads what processRTPPacket goes by: S opens a frame, the marker ends
@@ -406,12 +476,11 @@ func (*vp8FrameState) edges(pkt *rtp.Packet) frameEdges {
 	if err != nil {
 		return frameEdges{ends: pkt.Marker}
 	}
-	opens := read.S == 1
-	return frameEdges{
-		opens: opens,
-		ends:  pkt.Marker,
-		alone: opensWithAddress(share) || opens && firstReadsAlone(share),
+	edges := frameEdges{ends: pkt.Marker, alone: readsAlone(share)}
+	if read.S == 1 {
+		edges.open(share)
 	}
+	return edges
 }
 
 // processRTPPacket returns a VP8 frame's payload when it is whole or pkt can
@@ -419,59 +488,17 @@ func (*vp8FrameState) edges(pkt *rtp.Packet) frameEdges {
 // Detects packet loss/reordering to avoid silently corrupting fragmented VP8
 // frames.
 func (s *vp8FrameState) processRTPPacket(pkt *rtp.Packet) []byte {
-	if s.haveLastSeq && pkt.SequenceNumber != s.lastSeq+1 {
-		s.frameValid = false
-		s.frameBuf = s.frameBuf[:0]
-	}
-	s.lastSeq = pkt.SequenceNumber
-	s.haveLastSeq = true
-
-	vp8Payload, err := s.vp8Pkt.Unmarshal(pkt.Payload)
+	s.follow(pkt.SequenceNumber)
+	share, err := s.vp8Pkt.Unmarshal(pkt.Payload)
 	if err != nil {
-		s.frameValid = false
-		s.frameBuf = s.frameBuf[:0]
+		s.drop()
 		return nil
 	}
-
-	if frame, ok := readAlone(s.frameBuf, vp8Payload); ok { // ai-generated
-		s.frameBuf, s.frameValid = frame[:0], false
-		return frame
-	}
-
-	if s.vp8Pkt.S == 1 {
-		s.frameBuf = s.frameBuf[:0]
-		s.frameValid = true
-	}
-
-	if !s.frameValid {
+	frame, whole := s.add(share, share, s.vp8Pkt.S == 1, pkt.Marker, func(first []byte) []byte { return first })
+	if whole && len(frame) < epochHdrLen {
 		return nil
 	}
-
-	if len(s.frameBuf)+len(vp8Payload) > maxAssembledFrameSize {
-		// A frame this large is not something the writer can produce, so the
-		// marker bit is never coming. Drop what we have and wait for the next
-		// start-of-partition rather than growing forever.
-		s.frameValid = false
-		s.frameBuf = s.frameBuf[:0]
-		return nil
-	}
-
-	s.frameBuf = append(s.frameBuf, vp8Payload...)
-
-	if !pkt.Marker {
-		if s.vp8Pkt.S == 1 && firstReadsAlone(s.frameBuf) { // ai-generated
-			return s.frameBuf
-		}
-		return nil
-	}
-
-	frame := s.frameBuf
-	s.frameBuf = s.frameBuf[:0]
-	s.frameValid = false
-	if len(frame) >= epochHdrLen {
-		return frame
-	}
-	return nil
+	return frame
 }
 
 func (p *streamTransport) handleRemoteTrack(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {

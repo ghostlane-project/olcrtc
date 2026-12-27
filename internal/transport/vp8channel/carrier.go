@@ -36,8 +36,15 @@ type frameAssembler interface {
 }
 
 // frameEdges is what a packet is to its frame: whether it opens it, whether it
-// ends it, and whether it can be read alone.
-type frameEdges struct{ opens, ends, alone bool }
+// ends it, whether it can be read alone, and, of one that opens a frame,
+// whether that has to be put together.
+type frameEdges struct{ opens, ends, alone, owed bool }
+
+// open takes a frame's first share, in the transport's layout.
+func (e *frameEdges) open(share []byte) {
+	own, owed := readFirst(share)
+	e.opens, e.alone, e.owed = true, own != nil, owed
+}
 
 type carrier struct {
 	// capability is what the published track announces.
@@ -291,16 +298,8 @@ func (p *vp9Payloader) Payload(mtu uint16, sample []byte) [][]byte {
 // same strictness as vp8FrameState: a sequence gap inside a frame drops the
 // frame, and a frame that never ends is dropped at maxAssembledFrameSize.
 type vp9FrameState struct {
-	pkt         codecs.VP9Packet
-	frameBuf    []byte
-	lastSeq     uint16
-	haveLastSeq bool
-	frameValid  bool
-}
-
-func (s *vp9FrameState) drop() {
-	s.frameValid = false
-	s.frameBuf = s.frameBuf[:0]
+	pkt codecs.VP9Packet
+	frameShares
 }
 
 // edges reads what processRTPPacket goes by: B opens a frame, E or the marker
@@ -311,59 +310,36 @@ func (*vp9FrameState) edges(pkt *rtp.Packet) frameEdges {
 	if err != nil {
 		return frameEdges{ends: pkt.Marker}
 	}
-	return frameEdges{
-		opens: read.B,
-		ends:  read.E || pkt.Marker,
-		alone: opensWithAddress(share) || read.B && firstReadsAlone(vp9First(share)),
+	ends := read.E || pkt.Marker
+	edges := frameEdges{ends: ends, alone: readsAlone(vp9InBatch(share, ends))}
+	if read.B {
+		edges.open(vp9First(share))
 	}
+	return edges
+}
+
+// vp9InBatch is a share without the sample's trailer, which the last one ends
+// with.
+func vp9InBatch(share []byte, last bool) []byte {
+	if last {
+		return share[:max(len(share)-vp9TrailerLen, 0)]
+	}
+	return share
 }
 
 // processRTPPacket returns a frame in the transport's layout when pkt
 // completes one or can be read alone, nil otherwise.
 func (s *vp9FrameState) processRTPPacket(pkt *rtp.Packet) []byte {
-	if s.haveLastSeq && pkt.SequenceNumber != s.lastSeq+1 {
-		s.drop()
-	}
-	s.lastSeq, s.haveLastSeq = pkt.SequenceNumber, true
-
-	body, err := s.pkt.Unmarshal(pkt.Payload)
+	s.follow(pkt.SequenceNumber)
+	share, err := s.pkt.Unmarshal(pkt.Payload)
 	if err != nil {
 		s.drop()
 		return nil
 	}
-	last := s.pkt.E || pkt.Marker
-	alone := body
-	if last { // the sample's trailer is not of the batch
-		alone = body[:max(len(body)-vp9TrailerLen, 0)]
+	ends := s.pkt.E || pkt.Marker
+	frame, whole := s.add(share, vp9InBatch(share, ends), s.pkt.B, ends, vp9First)
+	if whole {
+		return vp9Undress(frame)
 	}
-	if frame, ok := readAlone(s.frameBuf, alone); ok {
-		s.frameBuf, s.frameValid = frame[:0], false
-		return frame
-	}
-	if s.pkt.B {
-		s.frameBuf = s.frameBuf[:0]
-		s.frameValid = true
-	}
-	if !s.frameValid {
-		return nil
-	}
-	if len(s.frameBuf)+len(body) > maxAssembledFrameSize {
-		s.drop()
-		return nil
-	}
-	s.frameBuf = append(s.frameBuf, body...)
-	if !last {
-		if !s.pkt.B {
-			return nil
-		}
-		if first := vp9First(s.frameBuf); firstReadsAlone(first) {
-			return first
-		}
-		return nil
-	}
-
-	frame := s.frameBuf
-	s.frameBuf = s.frameBuf[:0]
-	s.frameValid = false
-	return vp9Undress(frame)
+	return frame
 }
