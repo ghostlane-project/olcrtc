@@ -54,6 +54,18 @@ func (w *writerState) writeSample(data []byte) bool {
 	return w.p.writeSampleLocked(data)
 }
 
+// frameStep is how much later than the one before it a frame says it is: a
+// tick of the video clock and a little, so that no two are of one time, and no
+// more. What a frame carries is wanted at once and by nobody at a time of its
+// own. A relay that goes by the stamps hands a frame on when its time has
+// come: one that says what the clock says waits some 75 ms with MTS Link, and
+// one from a clock ahead of the time, as it was while every sample counted for
+// a frame's length and a tick wrote two of them, waited most of a second. One
+// from a clock that stands is late, and goes at once.
+//
+// ai-generated: frameStep.
+const frameStep = 12 * time.Microsecond
+
 // writeSampleLocked serializes every WriteSample call on the shared video
 // track behind a single mutex. pion's TrackLocalStaticSample.WriteSample is
 // NOT safe for concurrent use: it packetizes under its own lock but then
@@ -97,10 +109,7 @@ func (p *streamTransport) writeLocked(data []byte, keyframe bool) bool {
 	if p.sampleWriter != nil {
 		written = p.sampleWriter(data)
 	} else {
-		written = p.track.WriteSample(media.Sample{
-			Data:     data,
-			Duration: p.frameInterval,
-		}) == nil
+		written = p.track.WriteSample(media.Sample{Data: data, Duration: frameStep}) == nil
 	}
 	if written {
 		p.limiter.Charge(len(data))
