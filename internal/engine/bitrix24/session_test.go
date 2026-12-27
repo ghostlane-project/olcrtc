@@ -215,13 +215,17 @@ func TestAnEndIsUpOnceItCanBeAnswered(t *testing.T) {
 	t.Parallel()
 	f := newFakeSFU(t)
 	host := join(t, f, hostIdentity)
+	const after = 500 * time.Millisecond
 	f.mu.Lock()
-	f.channelsAfter = 500 * time.Millisecond
+	f.channelsAfter = after
 	f.mu.Unlock()
 	g := newEnd(t, f, guest(0), "a")
+	// By the clock: the media server's own channels read open a moment after
+	// the guest saw them open.
+	start := time.Now()
 	g.connect()
-	if !f.subscribed(guest(0)) {
-		t.Fatal("up before the media server can reach it")
+	if took := time.Since(start); took < after {
+		t.Fatalf("up after %s, before the media server can reach it", took)
 	}
 	if err := host.SendTo(g.LocalPeerID(), []byte("welcome")); err != nil {
 		t.Fatal(err)

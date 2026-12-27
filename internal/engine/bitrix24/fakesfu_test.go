@@ -333,8 +333,11 @@ func (c *fakeConn) offerSubscriber() {
 	c.send(map[string]any{"offer": map[string]any{"type": "offer", "sdp": offer.SDP}})
 }
 
-// channelsDown makes the two channels toward the participant.
+// channelsDown makes the two channels toward the participant. It learns of
+// each at once, so whoever asks for them here waits until both are made.
 func (c *fakeConn) channelsDown(pc *webrtc.PeerConnection) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	rel, err := pc.CreateDataChannel(lkdata.LabelReliable, nil)
 	if err != nil {
 		return
@@ -343,8 +346,6 @@ func (c *fakeConn) channelsDown(pc *webrtc.PeerConnection) {
 	if err != nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.subRel, c.subLossy = rel, lossy
 }
 

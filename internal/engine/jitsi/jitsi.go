@@ -39,12 +39,16 @@ const (
 	frameSequenced = "seq1"
 	maxReconnects  = 5
 	// defaultSendQueueSize bounds what waits for the bridge, per destination.
-	// At the ~5 Mbit/s a JVB relay carries, 32 frames of 16 KB is under a
-	// second of queue. Control pings and pongs share this path with bulk
-	// data, and a pong that waits longer than the liveness timeout is a
-	// session torn down. 5000 was minutes of queue, and a full queue was an
-	// error that closed smux at once (olcbox #15).
-	defaultSendQueueSize = 32
+	// The queue is one line: a new stream's first bytes, a ping and a pong
+	// stand behind every frame in it, while what waits above it waits in
+	// smux, where the streams take turns. Four frames keep the send loop fed
+	// between two wakes of the writer above; what the relay holds is the
+	// relay window's to bound (relayWindow). It was 32, 384 KiB in front of
+	// a window of 192 KiB: on the ~5 Mbit/s a relay carries, over half a
+	// second more for every pass through it, and a page takes two or three.
+	// 5000 before that was minutes of queue, and a full queue was an error
+	// that closed smux at once (olcbox #15).
+	defaultSendQueueSize = 4
 	// peerQueueIdle is how long an untouched per-peer queue lives. Peer IDs
 	// are data epochs, so a client that reconnects arrives under a new one;
 	// on a server that runs for days the map would otherwise only grow.

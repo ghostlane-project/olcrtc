@@ -58,18 +58,10 @@ func TestBuildMimicStripsOnlyKnownGap(t *testing.T) {
 }
 
 func TestNewPionSettingsDTLSProfileEarlyExits(t *testing.T) {
-	// Stock profile keeps the SDK-owned nil hook when nothing else is requested.
-	off, err := NewPionSettings(PionSettingsOptions{})
-	if err != nil || off != nil {
-		t.Fatalf("off profile must preserve the nil hook: %v %v", off, err)
-	}
 	// A chosen profile must apply even without logger, IPv4-only or protector.
 	withProfile, err := NewPionSettings(PionSettingsOptions{DTLSProfile: DTLSProfileChrome138CompatV1})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if withProfile == nil {
-		t.Fatal("profile lost at the first early exit")
 	}
 	settings := &webrtc.SettingEngine{}
 	withProfile(settings)

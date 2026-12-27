@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/pion/webrtc/v4"
@@ -47,13 +48,17 @@ func TestPionSettingsBuildsAPI(t *testing.T) {
 	}
 }
 
-func TestPionSettingsNoop(t *testing.T) {
+// What nobody asked for stays as an SDK that owns its settings has it.
+func TestPionSettingsWithoutOptionsSetTheReplayWindowAlone(t *testing.T) {
 	apply, err := NewPionSettings(PionSettingsOptions{})
 	if err != nil {
 		t.Fatalf("NewPionSettings: %v", err)
 	}
-	if apply != nil {
-		t.Fatal("empty options returned a non-nil settings hook")
+	var got, want webrtc.SettingEngine
+	apply(&got)
+	want.SetSRTPReplayProtectionWindow(srtpReplayWindow)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("empty options set %+v, want the replay window alone: %+v", got, want)
 	}
 }
 
