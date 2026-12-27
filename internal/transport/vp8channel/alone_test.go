@@ -60,6 +60,20 @@ func (c aloneCarrier) send(t *testing.T, seq uint16, frame []byte) []*rtp.Packet
 	return out
 }
 
+// share is what a packet carries of its frame.
+func (c aloneCarrier) share(t *testing.T, pkt *rtp.Packet) []byte {
+	t.Helper()
+	var depacketizer rtp.Depacketizer = &codecs.VP8Packet{}
+	if c.name == "VP9" {
+		depacketizer = &codecs.VP9Packet{}
+	}
+	share, err := depacketizer.Unmarshal(pkt.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return share
+}
+
 // kcpEntry is a KCP packet of size bytes with n in it, and its checksum.
 func kcpEntry(n, size int) []byte {
 	body := kcpSegments(bytes.Repeat([]byte{byte(n)}, size-kcp.IKCP_OVERHEAD), kcp.IKCP_CMD_PUSH) //nolint:gosec // a filler
@@ -285,17 +299,7 @@ func TestWholeFrameReadersFindTheSameBatch(t *testing.T) {
 			var whole []byte
 			packets := c.send(t, 1, batchFrame(kcpBatchMagic, entries...))
 			for _, pkt := range packets {
-				var share []byte
-				var err error
-				if c.name == "VP9" {
-					share, err = (&codecs.VP9Packet{}).Unmarshal(pkt.Payload)
-				} else {
-					share, err = (&codecs.VP8Packet{}).Unmarshal(pkt.Payload)
-				}
-				if err != nil {
-					t.Fatal(err)
-				}
-				whole = append(whole, share...)
+				whole = append(whole, c.share(t, pkt)...)
 			}
 			if c.dress != nil {
 				whole = vp9Undress(whole)
@@ -374,6 +378,129 @@ func TestAFirstPacketFullToAnEntrysEnd(t *testing.T) {
 			got := c.received(t, c.send(t, 1, batchFrame(kcpBatchMagic, first, second)))
 			if want := [][]byte{first, first, second}; !slices.EqualFunc(got, want, bytes.Equal) {
 				t.Fatalf("%d entries came, want the first at once and both with the frame", len(got))
+			}
+		})
+	}
+}
+
+// recut is a frame as a relay forwards it that puts frames together and cuts
+// them into packets of its own size.
+func (c aloneCarrier) recut(t *testing.T, packets []*rtp.Packet, size int) []*rtp.Packet {
+	t.Helper()
+	whole := make([]byte, 0, len(packets)*pionVideoMTU)
+	for _, pkt := range packets {
+		whole = append(whole, c.share(t, pkt)...)
+	}
+	out := make([]*rtp.Packet, 0, len(whole)/size+1)
+	for start := 0; start < len(whole); start += size {
+		end := min(start+size, len(whole))
+		first, last := start == 0, end == len(whole)
+		descriptor := []byte{0x80, 0x80, 0x85, 0xcd}
+		if first {
+			descriptor[0] |= vp8FlagStart
+		}
+		if c.name == "VP9" {
+			descriptor = []byte{vp9FlagPictureID | vp9FlagFlexible | vp9FlagNotRef, 0x85, 0xcd}
+			if first {
+				descriptor[0] |= vp9FlagBegin
+			}
+			if last {
+				descriptor[0] |= vp9FlagEnd
+			}
+		}
+		seq := packets[0].SequenceNumber + uint16(len(out)) //nolint:gosec // test sizes
+		out = append(out, &rtp.Packet{
+			Header:  rtp.Header{SequenceNumber: seq, Marker: last},
+			Payload: append(descriptor, whole[start:end]...),
+		})
+	}
+	return out
+}
+
+// missing is the first entry that a reader does not get from the packets, or
+// -1; some may come twice. With a gap, a packet from before them is missing.
+func (c aloneCarrier) missing(t *testing.T, packets []*rtp.Packet, gap bool, entries [][]byte) int {
+	t.Helper()
+	reader := newTrackReader(c.carrier)
+	if gap {
+		reader.reorder.started, reader.reorder.nextSeq = true, packets[0].SequenceNumber-1
+	}
+	came := make([]bool, len(entries))
+	for _, pkt := range packets {
+		reader.push(pkt, func(frame []byte) {
+			for _, entry := range entriesOf(t, frame) {
+				at := slices.IndexFunc(entries, func(e []byte) bool { return bytes.Equal(e, entry) })
+				if at >= 0 {
+					came[at] = true
+				} else if len(entry) != addressLen+wireCRCLen {
+					t.Fatalf("an entry of %d bytes came that was not sent", len(entry))
+				}
+			}
+		})
+	}
+	return slices.Index(came, false)
+}
+
+// TestARelayThatCutsFramesAnew: VK Teams' relay forwards whole frames in
+// packets of its own size. Where one of its cuts falls on one of ours, a
+// packet opens with the frame's address and is still only a part of it. Read
+// alone it took the rest of its frame along, and so did every repeat of that
+// frame, which is cut in the same places: a download in a room there stood
+// still for up to ten seconds. Whatever the relay's size, every entry comes.
+func TestARelayThatCutsFramesAnew(t *testing.T) {
+	entries := fullKCPFrame()
+	short := [][]byte{kcpEntry(90, 60), kcpEntry(91, 60)}
+	entries = slices.Insert(entries, 20, short...)
+	for _, c := range aloneCarriers(t) {
+		t.Run(c.name, func(t *testing.T) {
+			sent := c.send(t, 100, batchFrame(kcpBatchMagic, entries...))
+			onOurs := 0
+			for size := 300; size <= pionVideoMTU; size++ {
+				packets := c.recut(t, sent, size)
+				if slices.ContainsFunc(packets[1:], func(pkt *rtp.Packet) bool {
+					return opensWithAddress(c.share(t, pkt))
+				}) {
+					onOurs++
+				}
+				for _, gap := range []bool{false, true} {
+					if at := c.missing(t, packets, gap, entries); at >= 0 {
+						t.Fatalf("cut every %d bytes, a gap in front %v: entry %d of %d did not come",
+							size, gap, at, len(entries))
+					}
+				}
+			}
+			if onOurs < 20 {
+				t.Fatalf("with %d sizes a cut fell on one of ours: the test shows little", onOurs)
+			}
+		})
+	}
+}
+
+// TestARelayThatCutsOutOneOfOurPackets is the same relay when two of its cuts
+// fall on ours, one after the other. That packet can be read alone and the
+// others of its frame cannot: they need it.
+func TestARelayThatCutsOutOneOfOurPackets(t *testing.T) {
+	const size = 690
+	for _, c := range aloneCarriers(t) {
+		t.Run(c.name, func(t *testing.T) {
+			// Our first packet, the second to twice the relay's size, the
+			// third as long as the relay's, and two more.
+			around := addressEntryLen + batchLenLen + wireCRCLen
+			first := kcpEntry(1, 700)
+			begin := len(c.share(t, c.send(t, 1, batchFrame(kcpBatchMagic, first, kcpEntry(2, 1100)))[0]))
+			entries := [][]byte{
+				first, kcpEntry(2, 2*size-begin-around), kcpEntry(3, size-around), kcpEntry(4, 1000), kcpEntry(5, 1000),
+			}
+			packets := c.recut(t, c.send(t, 1, batchFrame(kcpBatchMagic, entries...)), size)
+			for i, pkt := range packets {
+				if alone := readsAlone(c.share(t, pkt)); alone != (i == 2) {
+					t.Fatalf("packet %d of %d can be read alone: %v", i, len(packets), alone)
+				}
+			}
+			for _, gap := range []bool{false, true} {
+				if at := c.missing(t, packets, gap, entries); at >= 0 {
+					t.Fatalf("a gap in front %v: entry %d of %d did not come", gap, at, len(entries))
+				}
 			}
 		})
 	}

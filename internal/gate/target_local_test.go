@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -241,6 +242,58 @@ func TestLocalTargetRoomsFollowTheProvider(t *testing.T) {
 	}
 }
 
+// ai-generated: a server's ICE trace names the bridge by its address, and a
+// Jitsi of an override runs its bridge on the same machine: the address is
+// withheld like the host, and a room whose server's address cannot be told is
+// not joined at all.
+func TestAnOverrideHostIsWithheldByItsAddresses(t *testing.T) {
+	const line = "[ice] TRACE: Ping STUN from udp4 host 10.0.0.2:40000 to udp4 host 192.0.2.7:10000"
+	target := func(hosts []string, instances string) *LocalTarget {
+		lt, err := NewLocalTarget(LocalOptions{WorkDir: t.TempDir(), Providers: []string{"jitsi"},
+			Transports: []string{"datachannel"}, JitsiHosts: hosts, Instances: instances})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lt.probe = func(context.Context, string) bool { return true }
+		return lt
+	}
+	asked := ""
+	resolves := func(_ context.Context, host string) ([]string, error) {
+		asked = host
+		return []string{"192.0.2.7", "2001:db8::7"}, nil
+	}
+	lt := target([]string{"jitsi.example.invalid:8443"}, "")
+	lt.lookup = resolves
+	ep, err := lt.endpoint(context.Background(), Pair{"jitsi", "datachannel"})
+	if err != nil || asked != "jitsi.example.invalid" {
+		t.Fatalf("endpoint: %v, looked up %q", err, asked)
+	}
+	for _, secrets := range [][]string{ep.Secrets(), lt.secrets(ep)} {
+		if got := Scrub(line, secrets...); strings.Contains(got, "192.0.2.7") || !strings.Contains(got, "10.0.0.2:40000") {
+			t.Fatalf("scrubbed line = %q", got)
+		}
+	}
+
+	lt.lookup = func(context.Context, string) ([]string, error) {
+		return nil, &net.DNSError{Err: "no such host", Name: "jitsi.example.invalid"}
+	}
+	_, err = lt.endpoint(context.Background(), Pair{"jitsi", "datachannel"})
+	if !errors.Is(err, ErrJitsiAddress) || strings.Contains(err.Error(), "example.invalid") {
+		t.Fatalf("an address that cannot be told: err = %v", err)
+	}
+
+	// The instance list is public, and so are its servers.
+	list := filepath.Join(t.TempDir(), "instances.yaml")
+	if err = os.WriteFile(list, []byte("instances: [\"https://meet.example.invalid\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lt = target(nil, list)
+	lt.lookup = resolves
+	if ep, err = lt.endpoint(context.Background(), Pair{"jitsi", "datachannel"}); err != nil || len(ep.Withheld) != 0 {
+		t.Fatalf("a listed host: withheld %v, err = %v", ep.Withheld, err)
+	}
+}
+
 // TestLocalTargetEndpointsAreFreshPerPair asks twice for each pair: every
 // endpoint carries its own key and channel (spec section 2, A4), so a server
 // left over from an earlier pair or run can never handshake. A Jitsi pair
@@ -254,7 +307,7 @@ func TestLocalTargetEndpointsAreFreshPerPair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lt.probe = func(context.Context, string) bool { return true }
+	lt.probe, lt.lookup = func(context.Context, string) bool { return true }, lookupMade
 	for _, p := range []Pair{{"jitsi", "vp8channel"}, {"telemost", "vp8channel"}, {"wbstream", "vp8channel"}} {
 		first, err1 := lt.endpoint(context.Background(), p)
 		second, err2 := lt.endpoint(context.Background(), p)
@@ -330,8 +383,13 @@ func fakeLocal(t *testing.T, work string, opts LocalOptions, body string) *Local
 		t.Fatal(err)
 	}
 	lt.binary = writeFakeServer(t, body)
+	lt.lookup = lookupMade
 	return lt
 }
+
+// lookupMade answers every made-up host with a documentation address.
+// ai-generated: this helper.
+func lookupMade(context.Context, string) ([]string, error) { return []string{"192.0.2.7"}, nil }
 
 func readTargetFile(t *testing.T, path string) string {
 	t.Helper()

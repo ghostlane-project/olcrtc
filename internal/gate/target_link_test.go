@@ -3,6 +3,7 @@ package gate
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -28,7 +29,7 @@ func TestLinkTargetIsOnePairFromTheLink(t *testing.T) {
 	stop()
 	want := Endpoint{Provider: "telemost", Transport: "vp8channel", Room: l.Room, Key: l.Key, DNS: "8.8.8.8:53",
 		VP8FPS: 60, VP8Batch: 64}
-	if ep != want {
+	if !reflect.DeepEqual(ep, want) {
 		t.Fatalf("endpoint = %+v", ep)
 	}
 	_, _, err = lt.Open(context.Background(), Pair{"jitsi", "datachannel"}, t.TempDir(), OpenOptions{})

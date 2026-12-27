@@ -384,7 +384,10 @@ jobs:
           # A Jitsi host as given, and bare, as room URLs and errors carry it.
           while IFS= read -r e; do
             mask "$e"
-            mask "$(sed -E 's|^[A-Za-z]+://||; s|[/?#].*||; s|:[0-9]*$||' <<<"$e")"
+            host="$(sed -E 's|^[A-Za-z]+://||; s|[/?#].*||; s|:[0-9]*$||' <<<"$e")"
+            mask "$host"
+            # And its addresses: an ICE trace names the bridge by them.
+            while IFS= read -r a; do mask "$a"; done < <(getent ahosts "$host" | awk '{print $1}' | sort -u)
           done < <(entries "$GATE_JITSI_HOSTS")
           while IFS= read -r e; do mask "$e"; done < <(entries "$GATE_WBSTREAM_TOKEN")
           # A max entry is a join link whose last segment is the room's hash;

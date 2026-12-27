@@ -188,6 +188,11 @@ func TestEndpointSecretsNameEverythingALogMustLose(t *testing.T) {
 	if got := ep.Secrets(); !slices.Equal(got, want) {
 		t.Fatalf("Secrets = %v, want %v", got, want)
 	}
+	// ai-generated: what else the pair withholds, a server's address.
+	ep.Withheld = []string{"192.0.2.7", "2001:db8::7"}
+	if got := ep.Secrets(); !slices.Equal(got, slices.Concat(want, ep.Withheld)) {
+		t.Fatalf("Secrets = %v, want the withheld addresses last", got)
+	}
 	bare := Endpoint{Room: "fake-wb-room-1", Key: key}
 	if got := bare.Secrets(); !slices.Equal(got, []string{"fake-wb-room-1", key}) {
 		t.Fatalf("Secrets of a bare room = %v", got)

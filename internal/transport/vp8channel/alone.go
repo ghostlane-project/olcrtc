@@ -109,22 +109,29 @@ func sharesOfBatch(sample []byte, batch, end, first, rest int) []int {
 
 // readAlone reads an RTP packet's share of a frame that opens with the frame's
 // address: a frame of its own in the transport's layout, built in dst. It is
-// false for a share of a frame that has to be put together.
-func readAlone(dst, share []byte) ([]byte, bool) {
-	if !opensWithAddress(share) {
-		return dst, false
+// nil for a share of a frame that has to be put together.
+func readAlone(dst, share []byte) []byte {
+	if !readsAlone(share) {
+		return nil
 	}
 	entries := share[addressEntryLen:]
 	magic := kcpBatchMagic
-	if len(entries) > batchLenLen {
-		if _, ok := splitDatagramPayload(entries[batchLenLen:]); ok {
-			magic = datagramBatchMagic
-		}
+	if _, ok := splitDatagramPayload(entries[batchLenLen:]); ok {
+		magic = datagramBatchMagic
 	}
 	dst = append(dst[:0], vp8Keepalive...)
 	dst = append(dst, share[batchLenLen:batchLenLen+addressLen]...)
 	dst = append(dst, magic[:]...)
-	return append(dst, entries...), true
+	return append(dst, entries...)
+}
+
+// readsAlone reports whether a share opens with the frame's address and holds
+// whole entries behind it and nothing else. The address alone does not say so:
+// a relay may put frames together and cut them anew, as VK Teams' does, and
+// where one of its cuts falls on one of ours a packet opens with the address
+// and ends inside an entry.
+func readsAlone(share []byte) bool {
+	return opensWithAddress(share) && wholeEntries(share[addressEntryLen:])
 }
 
 func opensWithAddress(share []byte) bool {
@@ -135,17 +142,32 @@ func opensWithAddress(share []byte) bool {
 	return crc32.ChecksumIEEE(address[:addressLen-4]) == binary.BigEndian.Uint32(address[addressLen-4:])
 }
 
-// firstReadsAlone reports whether the first share of a frame, in the
-// transport's layout, holds whole entries and nothing else. It is handed on
-// before the rest then. A sender that cuts where a packet is full gets there
-// once in a while too, and those entries come again with the frame: KCP drops
-// a segment it has, and a datagram may come twice.
-func firstReadsAlone(frame []byte) bool {
-	if len(frame) < epochHdrLen {
-		return false
+// readFirst reads the first share of a frame, in the transport's layout: the
+// share itself where it holds whole entries and nothing else, and whether the
+// frame has to be put together. With whole entries it is handed on before the
+// rest. A sender that cuts where a packet is full gets there once in a while
+// too, and those entries come again with the frame: KCP drops a segment it
+// has, and a datagram may come twice. A share that ends where the entries
+// begin has none: the first of them found no room in it.
+func readFirst(share []byte) ([]byte, bool) {
+	if len(share) < epochHdrLen {
+		return nil, true
 	}
-	entries, ok := batchEntries(frame[epochHdrLen:])
-	if !ok || len(entries) == 0 {
+	entries, ok := batchEntries(share[epochHdrLen:])
+	switch {
+	case !ok:
+		return nil, true
+	case wholeEntries(entries):
+		return share, false
+	default:
+		return nil, len(entries) > 0
+	}
+}
+
+// wholeEntries reports whether entries are one or more of a batch's and
+// nothing else.
+func wholeEntries(entries []byte) bool {
+	if len(entries) == 0 {
 		return false
 	}
 	for len(entries) > 0 {
