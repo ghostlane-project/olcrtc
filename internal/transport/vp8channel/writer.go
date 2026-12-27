@@ -38,7 +38,7 @@ func newWriterState(p *streamTransport) *writerState {
 		forceKeepaliveEvery: max(int(forceKeepalivePeriod/p.frameInterval), 1),
 		keyframeGap:         max(int(keyframeRequestGap/p.frameInterval), 1),
 		data: dataLane{
-			out: p.data.out, acks: p.data.acks, conn: p.dataConn, window: p.dataWindow, name: "data",
+			out: p.data.out, acks: p.data.acks, conn: p.dataConn, window: p.dataWindow, trip: p.dataTrip, name: "data",
 		},
 	}
 }
@@ -280,6 +280,16 @@ func (p *streamTransport) dataWindow(segments int) {
 	if rt := p.data.get(); rt != nil {
 		rt.sess.SetWindowSize(segments, 0)
 	}
+}
+
+// dataTrip is the round trip the single-peer data plane measures.
+//
+// ai-generated: the whole function.
+func (p *streamTransport) dataTrip() time.Duration {
+	if rt := p.data.get(); rt != nil {
+		return rt.trip()
+	}
+	return 0
 }
 
 func (p *streamTransport) writerLoop() {

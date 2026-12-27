@@ -4,8 +4,14 @@ import (
 	"github.com/openlibrecommunity/olcrtc/internal/transport"
 )
 
+// defaultFPS bounds what one peer can be sent: a tick writes one frame, and a
+// full one is some 58 KB, so 14 Mbit/s at 30 and 28 at 60. The ticks
+// themselves cost next to nothing: an idle peer's keepalives go by time.
+//
+// ai-generated: raised from 30, with which a server gave a client half of
+// what the client gave it.
 const (
-	defaultFPS       = 30
+	defaultFPS       = 60
 	defaultBatchSize = 64
 )
 

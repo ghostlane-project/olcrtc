@@ -4,10 +4,12 @@ package vp8channel
 // a few percent of its RTP packets).
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -29,6 +31,11 @@ const rtpPayload = 1200
 type lossyRelay struct {
 	loss  float64
 	delay time.Duration
+	// rate is what a line at its end carries, bytes a second, with a queue for
+	// whatever it is given; zero is no such line. free is when it has sent all
+	// it holds.
+	rate float64
+	free time.Time
 	// tap, when set before the relay is written to, is shown every frame.
 	tap    func(frame []byte)
 	mu     sync.Mutex
@@ -57,14 +64,26 @@ func (r *lossyRelay) write(frame []byte) bool {
 	for range (len(frame) + rtpPayload - 1) / rtpPayload {
 		lost = lost || r.rng.Float64() < r.loss
 	}
+	sent := time.Now()
+	if r.rate > 0 {
+		sent = sent.Add(max(r.free.Sub(sent), 0) + time.Duration(float64(len(frame))/r.rate*float64(time.Second)))
+		r.free = sent
+	}
 	r.mu.Unlock()
 	if !lost {
 		select {
-		case r.frames <- relayedFrame{due: time.Now().Add(r.delay), data: append([]byte(nil), frame...)}:
+		case r.frames <- relayedFrame{due: sent.Add(r.delay), data: append([]byte(nil), frame...)}:
 		default:
 		}
 	}
 	return true
+}
+
+// standing is how long the line at the end takes for what it holds.
+func (r *lossyRelay) standing() time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return max(time.Until(r.free), 0)
 }
 
 func (r *lossyRelay) run(ctx context.Context, to func([]byte)) {
@@ -152,74 +171,374 @@ func TestDeliveryTrackJudgesABucketOnceOneAfterTheNextIsAnswered(t *testing.T) {
 	var track deliveryTrack
 	const at = 10_000 // ms, bucket 41
 	bucket := int64(at/deliveryBucketMs + 1)
+	push, ack := delivery{pushes: 1}, delivery{acks: 1}
 	for i := range uint32(8) {
-		track.count(at+i, 1, 0, 0)
+		track.count(at+i, push)
 	}
-	track.count(at+1, 0, 1, 0)
-	track.count(at+deliveryBucketMs, 1, 0, 0)
-	track.count(at+deliveryBucketMs, 0, 1, 0)
-	if pushes, acks, _ := track.take(0); pushes != 0 || acks != 0 {
-		t.Fatalf("take = %d pushes, %d acks with only the next bucket answered, want none judged", pushes, acks)
+	track.count(at+1, ack)
+	track.count(at+deliveryBucketMs, push)
+	track.count(at+deliveryBucketMs, ack)
+	if d := track.take(0); d != (delivery{}) {
+		t.Fatalf("take = %+v with only the next bucket answered, want none judged", d)
 	}
-	track.count(at+7, 0, 1, 0)                   // the repaired frame's
-	track.count(at-20*deliveryBucketMs, 0, 1, 0) // an answer to a push no longer counted
-	track.count(at+2*deliveryBucketMs, 0, 1, 0)
-	if pushes, acks, _ := track.take(0); pushes != 8 || acks != 2 {
-		t.Fatalf("take = %d pushes, %d acks; want the first bucket's 8 and 2", pushes, acks)
+	track.count(at+7, ack)                   // the repaired frame's
+	track.count(at-20*deliveryBucketMs, ack) // an answer to a push no longer counted
+	track.count(at+2*deliveryBucketMs, push)
+	track.count(at+2*deliveryBucketMs, ack)
+	if d := track.take(0); d != (delivery{pushes: 8, acks: 2}) {
+		t.Fatalf("take = %+v, want the first bucket's 8 pushes and 2 acks", d)
 	}
-	track.count(at+2, 0, 1, 0) // late, for a bucket already judged
-	track.count(at+3*deliveryBucketMs, 0, 1, 0)
-	if pushes, acks, _ := track.take(0); pushes != 1 || acks != 1 {
-		t.Fatalf("take = %d pushes, %d acks; want the next bucket's 1 and 1 and no late answer", pushes, acks)
+	track.count(at+2, ack) // late, for a bucket already judged
+	track.count(at+3*deliveryBucketMs, push)
+	track.count(at+3*deliveryBucketMs, ack)
+	if d := track.take(0); d != (delivery{pushes: 1, acks: 1}) {
+		t.Fatalf("take = %+v, want the next bucket's 1 and 1 and no late answer", d)
 	}
-	track.count(at+4*deliveryBucketMs, 5, 5, 0)
-	track.count(at+6*deliveryBucketMs, 0, 1, 0)
-	if pushes, acks, _ := track.take(bucket + 5); pushes != 0 || acks != 0 {
-		t.Fatalf("take = %d pushes, %d acks from before from, want them cleared, not counted", pushes, acks)
+	track.count(at+4*deliveryBucketMs, delivery{pushes: 5, acks: 5})
+	track.count(at+6*deliveryBucketMs, push)
+	track.count(at+6*deliveryBucketMs, ack)
+	if d := track.take(bucket + 5); d != (delivery{}) {
+		t.Fatalf("take = %+v from before from, want them cleared, not counted", d)
 	}
 }
 
-func TestFrameCapShrinksOnLossAndGrowsBackWhenClean(t *testing.T) {
-	var (
-		f     frameCap
-		track deliveryTrack
-		ts    uint32 = 10_000
-	)
-	// judged pushes 100 packets in a bucket past the last judgement and the
-	// grow interval, of which answered come back, and has a later push
-	// answered so that the bucket is judged.
-	judged := func(answered int) (float64, bool) {
-		ts += (frameGrowBuckets + 1) * deliveryBucketMs
-		for i := range 100 {
-			f.pushed(&track, ts)
-			if i%4 == 3 { // a frame of four packets
-				f.wrote(&track, ts)
+// TestDeliveryTrackTakesOnlyTheStampsOfItsPushes: what stands in an
+// acknowledgement is its sender's to say, and anyone in the room can send one.
+// A stamp from before the first push had the buckets indexed by less than zero.
+func TestDeliveryTrackTakesOnlyTheStampsOfItsPushes(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		pushed []uint32
+		acked  []uint32
+	}{
+		{"nothing went out yet", nil, []uint32{0, 0x80000001, 5000}},
+		{"older than the session", []uint32{1_000_000}, []uint32{0xFFFF0000, 0x80000001 + 1_000_000}},
+		{"not sent yet", []uint32{1_000_000}, []uint32{1_000_000 + deliveryBucketMs, 1_000_000 + math.MaxInt32}},
+	} {
+		var track deliveryTrack
+		for _, ts := range c.pushed {
+			track.count(ts, delivery{pushes: 1})
+		}
+		was := track.clock
+		for _, ts := range c.acked {
+			track.count(ts, delivery{acks: 1})
+		}
+		if track.newestAck != 0 || track.clock != was {
+			t.Errorf("%s: the count went by the stamps %x: newest answered %d, clock %+v", c.name, c.acked, track.newestAck, track.clock)
+		}
+	}
+}
+
+// TestFrameCapGoesOnAfterAStampFromTheFuture: once one had moved the clock,
+// every bucket was judged before its answers were in and no cap was ever put on
+// again.
+func TestFrameCapGoesOnAfterAStampFromTheFuture(t *testing.T) {
+	var d capDrive
+	d.over(4, flatPath(1))
+	d.track.count(d.ts+3_600_000, delivery{acks: 1})
+	sizes := d.over(40, edgePath(16))
+	if d.cap.limit == 0 || meanSize(sizes[20:]) > 24 {
+		t.Fatalf("no cap on a path that keeps up with 16 packets a frame: %v", sizes)
+	}
+}
+
+// fullFrame is a full frame in the tests of the cap, in KCP packets.
+const fullFrame = 53
+
+// capDrive writes frames under a cap to a path, as a lane with more to send
+// than the cap lets out.
+type capDrive struct {
+	cap   frameCap
+	track deliveryTrack
+	ts    uint32
+}
+
+// over writes fifteen frames a bucket, sixty a second, for so many buckets.
+// path is the share it answers of frames of a size. It returns the size of
+// every bucket's frames.
+func (d *capDrive) over(buckets int, path func(size int) float64) []int {
+	sizes := make([]int, 0, buckets)
+	for range buckets {
+		d.ts += deliveryBucketMs
+		size := cmp.Or(d.cap.limit, fullFrame)
+		sizes = append(sizes, size)
+		for range 15 {
+			for range size {
+				d.cap.pushed(&d.track, d.ts)
 			}
-			if i < answered {
-				track.count(ts, 0, 1, 0)
+			d.cap.wrote(&d.track, d.ts, size)
+		}
+		d.cap.held = d.cap.limit > 0
+		d.track.count(d.ts, delivery{acks: int(path(size)*float64(15*size) + 0.5)})
+		d.cap.judge(&d.track, fullFrame)
+	}
+	return sizes
+}
+
+// flatPath answers the same share whatever the size of the frames.
+func flatPath(share float64) func(int) float64 {
+	return func(int) float64 { return share }
+}
+
+// edgePath answers up to edge packets a frame and nothing of what is over it:
+// a policer, or a peer that keeps up with so many.
+func edgePath(edge int) func(int) float64 {
+	return func(size int) float64 { return min(float64(edge)/float64(size), 1) }
+}
+
+func meanSize(sizes []int) float64 {
+	sum := 0
+	for _, size := range sizes {
+		sum += size
+	}
+	return float64(sum) / float64(len(sizes))
+}
+
+// TestFrameCapFollowsWhatThePathKeepsUpWith: over the edge what comes back of
+// a frame stays the same, so that is where the cap goes, and it stays about
+// there, however far under a full frame it is.
+func TestFrameCapFollowsWhatThePathKeepsUpWith(t *testing.T) {
+	for _, edge := range []int{36, 26, 16, 8} {
+		var d capDrive
+		d.over(40, edgePath(edge))
+		sizes := d.over(240, edgePath(edge))
+		if got := meanSize(sizes); got < 0.8*float64(edge) || got > 1.15*float64(edge) {
+			t.Errorf("edge %d: frames of %.1f packets on average over a minute, want about the edge: %v", edge, got, sizes)
+		}
+		over := 0
+		for _, size := range sizes {
+			if float64(size) > 1.15*float64(edge)+1 {
+				over++
 			}
 		}
-		track.count(ts+2*deliveryBucketMs, 0, 1, 0)
-		share, verdict := f.judge(&track, 64)
-		return share, verdict == verdictFrames
-	}
-	if _, changed := judged(1); changed || f.limit != 0 {
-		t.Fatalf("limit = %d after a dark bucket, want the cap left to the dark spells", f.limit)
-	}
-	if _, changed := judged(20); changed || f.limit != 0 {
-		t.Fatalf("limit = %d after one lossy reading, want a second one before the frames shrink", f.limit)
-	}
-	if share, changed := judged(20); !changed || f.limit != shrunk(64, share) || f.limit > 32 {
-		t.Fatalf("limit = %d after %.0f%% came back twice, want %d", f.limit, share*100, shrunk(64, share))
-	}
-	limit := f.limit
-	for limit != 0 {
-		if limit += max(limit/4, 1); limit >= 64 {
-			limit = 0
+		if over > len(sizes)/10 {
+			t.Errorf("edge %d: over it for %d buckets of %d, want a raise that hurts taken back at once and tried seldom: %v",
+				edge, over, len(sizes), sizes)
 		}
-		if _, changed := judged(70); !changed || f.limit != limit {
-			t.Fatalf("limit = %d after a reading that is not lossy, want %d, a quarter up", f.limit, limit)
+	}
+}
+
+// wholePath answers a frame if each of its packets arrives, and what came of
+// it if the answer does: a peer that reads whole frames only, on a relay that
+// repairs nothing.
+func wholePath(arrives float64) func(int) float64 {
+	return func(size int) float64 { return math.Pow(arrives, float64(size)+1) }
+}
+
+// TestFrameCapComesOffTheSmallestFrames: what comes back of full frames there
+// says one packet a frame or two, and one is answered no better than
+// cappedShare, so frames that small were never raised again. The cut stops at
+// minFramePackets, and what the path answers of those is no reason to stay.
+func TestFrameCapComesOffTheSmallestFrames(t *testing.T) {
+	for _, arrives := range []float64{0.96, 0.95, 0.94} {
+		for _, clean := range []int{0, 20} { // buckets before the losses came
+			var d capDrive
+			d.over(clean, flatPath(1))
+			sizes := d.over(280, wholePath(arrives))
+			low := slices.Index(sizes, minFramePackets)
+			if low < 0 || slices.Min(sizes) < minFramePackets {
+				t.Errorf("%.2f arrives: frames down to %d packets, want %d: %v", arrives, slices.Min(sizes), minFramePackets, sizes)
+				continue
+			}
+			after := sizes[low:]
+			if got := meanSize(after); got < 1.25*minFramePackets || slices.Max(after) > 24 {
+				t.Errorf("%.2f arrives: frames of %.1f packets on average, want them raised with care: %v", arrives, got, after)
+			}
 		}
+	}
+}
+
+// TestFrameCapLetsGoOnceThePathIsClean: the cap goes up a quarter at a time
+// and then lifts.
+func TestFrameCapLetsGoOnceThePathIsClean(t *testing.T) {
+	var d capDrive
+	d.over(40, edgePath(16))
+	if d.cap.limit == 0 {
+		t.Fatal("no cap on a path that keeps up with 16 packets a frame")
+	}
+	sizes := d.over(100, flatPath(1))
+	if d.cap.limit != 0 {
+		t.Fatalf("still at most %d packets a frame after 25 s of a clean path: %v", d.cap.limit, sizes)
+	}
+	for i := 1; i < len(sizes); i++ {
+		if was, is := sizes[i-1], sizes[i]; is < was || is > was+max(was/4, 1) && is != fullFrame {
+			t.Fatalf("the cap went from %d to %d, want a quarter up at a time", was, is)
+		}
+	}
+}
+
+// TestFrameCapGoesBackOnceABurstIsOver: frames that came back whole until a
+// burst of losses do so after it, and the lane is not left to raise them a
+// quarter at a time.
+func TestFrameCapGoesBackOnceABurstIsOver(t *testing.T) {
+	var d capDrive
+	d.over(20, flatPath(1))
+	d.over(6, edgePath(16))
+	if d.cap.limit == 0 {
+		t.Fatal("no cap a second and a half into the losses")
+	}
+	if sizes := d.over(20, flatPath(1)); slices.Index(sizes, fullFrame) > 10 || slices.Index(sizes, fullFrame) < 0 {
+		t.Fatalf("full frames came back late after a burst of losses: %v", sizes)
+	}
+}
+
+// TestFrameCapGoesBackOnlyOnce: where the losses have come to stay the size
+// that read clean before them is tried once.
+func TestFrameCapGoesBackOnlyOnce(t *testing.T) {
+	var d capDrive
+	d.over(20, flatPath(1))
+	d.over(40, edgePath(16))
+	sizes := d.over(240, edgePath(16))
+	if high := slices.Max(sizes); high > 24 {
+		t.Fatalf("frames of %d packets a minute after the path took to keeping up with 16: %v", high, sizes)
+	}
+}
+
+// TestFrameCapTakesBackACutThatDoesNotHelp: a path that loses the same share
+// of small frames as of big ones gets its big ones back, and is asked again
+// half a minute later, not sooner.
+func TestFrameCapTakesBackACutThatDoesNotHelp(t *testing.T) {
+	for _, share := range []float64{0.7, 0.5, 0.2} {
+		var d capDrive
+		d.over(16, flatPath(share)) // the cut and its trial
+		sizes := d.over(flatBuckets-20, flatPath(share))
+		if slices.Min(sizes) != fullFrame {
+			t.Errorf("share %.1f: a cut that helped nothing within half a minute of the last: %v", share, sizes)
+		}
+		if sizes := d.over(40, flatPath(share)); slices.Min(sizes) == fullFrame {
+			t.Errorf("share %.1f: the path was not asked again after half a minute", share)
+		}
+	}
+}
+
+// TestFrameCapHoldsOnAPathThatCarriesNextToNothing: a line of half a megabit
+// answers one packet in a hundred of full frames, thirty times what it carries.
+// That is still an answer, and frames of which it answers ten times the share
+// stay, though four fifths of those are lost as well.
+func TestFrameCapHoldsOnAPathThatCarriesNextToNothing(t *testing.T) {
+	for _, carried := range []float64{0.3, 0.6, 1.1} { // packets a frame
+		var d capDrive
+		path := func(size int) float64 { return carried / float64(size) }
+		d.over(24, path)
+		if sizes := d.over(240, path); meanSize(sizes) > 1.5*minFramePackets || slices.Max(sizes) > 2*minFramePackets {
+			t.Errorf("%.1f packets of a frame get through: frames of %.1f packets on average, want about %d: %v",
+				carried, meanSize(sizes), minFramePackets, sizes)
+		}
+	}
+}
+
+// TestFrameCapStaysOffAPathThatLosesALittle: a peer that reads every packet by
+// itself answers 0.83 of what goes out at five packets lost in a hundred with
+// nothing repaired, and there is nothing for smaller frames to help.
+func TestFrameCapStaysOffAPathThatLosesALittle(t *testing.T) {
+	for _, share := range []float64{1, 0.96, 0.89, 0.83, 0.77} {
+		var d capDrive
+		if sizes := d.over(240, flatPath(share)); slices.Min(sizes) != fullFrame {
+			t.Errorf("share %.2f: the frames were cut to %d packets", share, slices.Min(sizes))
+		}
+	}
+}
+
+// TestFrameCapComesBackFromADarkSpellOnALossyPath: a dark spell halves the
+// frames, and a path that never answers more than it does now still gets its
+// full ones back.
+func TestFrameCapComesBackFromADarkSpellOnALossyPath(t *testing.T) {
+	for _, share := range []float64{1, 0.9, 0.8, 0.6} {
+		var d capDrive
+		d.over(4, flatPath(share))
+		if !d.cap.halve(fullFrame) || d.cap.limit != fullFrame/2 {
+			t.Fatalf("limit = %d after a dark spell, want half of full", d.cap.limit)
+		}
+		if sizes := d.over(200, flatPath(share)); sizes[len(sizes)-1] != fullFrame {
+			t.Errorf("share %.1f: frames of %d packets 50 s after a dark spell, want full ones: %v",
+				share, sizes[len(sizes)-1], sizes)
+		}
+	}
+}
+
+// TestFrameCapWaitsForASecondLossyReading: one bad reading is bad luck.
+func TestFrameCapWaitsForASecondLossyReading(t *testing.T) {
+	var d capDrive
+	for range 20 {
+		d.over(2, flatPath(0.3)) // one judgement's worth
+		if sizes := d.over(8, flatPath(1)); slices.Min(sizes) != fullFrame {
+			t.Fatalf("the frames were cut to %d packets after one lossy reading", slices.Min(sizes))
+		}
+	}
+}
+
+// TestFrameCapDecidesByMoreThanOneRun: a peer that reads whole frames only
+// answers 0.3 of one run of full frames and 0.7 of the next. The cut goes by
+// both, and one bad run after it does not say that smaller frames are no help.
+func TestFrameCapDecidesByMoreThanOneRun(t *testing.T) {
+	var d capDrive
+	d.over(2, flatPath(0.3))
+	d.over(4, flatPath(0.7))
+	if d.cap.limit != 21 { // half of a full frame came back, and firstCut of that
+		t.Fatalf("the first cut went to %d packets a frame, want 21", d.cap.limit)
+	}
+	d.over(4, flatPath(0.5))
+	if sizes := d.over(10, flatPath(0.95)); slices.Max(sizes) == fullFrame {
+		t.Fatalf("the cut was taken back after one bad run: %v", sizes)
+	}
+}
+
+// TestFrameCapStaysWhileItHoldsNothingBack: a lane that has gone quiet writes
+// a packet now and then and gets all of them back, which says nothing of how
+// a full frame would fare.
+func TestFrameCapStaysWhileItHoldsNothingBack(t *testing.T) {
+	var d capDrive
+	d.over(40, edgePath(16))
+	limit := d.cap.limit
+	if limit == 0 {
+		t.Fatal("no cap on a path that keeps up with 16 packets a frame")
+	}
+	d.cap.held = false
+	for range 400 {
+		d.ts += deliveryBucketMs
+		for range 5 {
+			d.cap.pushed(&d.track, d.ts)
+			d.cap.wrote(&d.track, d.ts, 1)
+		}
+		d.track.count(d.ts, delivery{acks: 5})
+		d.cap.judge(&d.track, fullFrame)
+	}
+	if d.cap.limit != limit {
+		t.Fatalf("at most %d packets a frame after a quiet spell, want still %d", d.cap.limit, limit)
+	}
+}
+
+// TestFrameCapIsForTheBigFrames: the pages of a browser are a few full frames
+// among many small ones that come back whole, and the cap goes by the full
+// ones; a lane that writes nothing but small frames has nothing to cut.
+func TestFrameCapIsForTheBigFrames(t *testing.T) {
+	drive := func(big int) *frameCap {
+		var (
+			f     frameCap
+			track deliveryTrack
+			ts    uint32
+		)
+		for range 12 {
+			ts += deliveryBucketMs
+			for _, size := range []int{big, 1, 1, 1, 1, 1, 1, big, 1, 1, 1, 1, 1} {
+				for range size {
+					f.pushed(&track, ts)
+				}
+				f.wrote(&track, ts, size)
+			}
+			track.count(ts, delivery{acks: 11 + 2*min(big, big/4+4)})
+			f.judge(&track, fullFrame)
+			if f.limit > 0 {
+				break
+			}
+		}
+		return &f
+	}
+	if f := drive(48); f.limit < 8 || f.limit > 16 {
+		t.Errorf("at most %d packets a frame where 16 came back of 48, want about that", f.limit)
+	}
+	if f := drive(10); f.limit != 0 {
+		t.Errorf("at most %d packets a frame for a lane whose frames hold 10 and lose a third", f.limit)
 	}
 }
 
@@ -229,9 +548,18 @@ func TestFrameCapHalvesAsTheLaneGoesDarkAndForgets(t *testing.T) {
 		track deliveryTrack
 	)
 	f.pushed(&track, 10_000)
-	f.pushes, f.acks = 50, 1
-	if !f.halve(64) || f.limit != 32 || f.pushes != 0 || f.acks != 0 || f.since != f.newest+1 {
+	newest := f.newest
+	f.pushed(&track, 9_000) // a probe goes out with the stamp it was held back with
+	if f.newest != newest {
+		t.Fatalf("a push stamped a second ago took the newest bucket from %d to %d", newest, f.newest)
+	}
+	f.seen, f.lossy = delivery{pushes: 50, acks: 1}, delivery{pushes: 64}
+	f.home, f.wait = 48, maxRaiseBuckets
+	if !f.halve(64) || f.limit != 32 || f.seen != (delivery{}) || f.lossy != (delivery{}) || f.since != f.newest+1 {
 		t.Fatalf("after going dark: %+v, want half of full and the evidence dropped", f)
+	}
+	if f.home != 0 || f.wait != 0 {
+		t.Fatalf("after going dark the frames go back to %d at once, or wait %d buckets for a raise; want neither", f.home, f.wait)
 	}
 	for f.limit > minFramePackets {
 		f.halve(64)
@@ -239,146 +567,16 @@ func TestFrameCapHalvesAsTheLaneGoesDarkAndForgets(t *testing.T) {
 	if f.halve(64) || f.limit != minFramePackets {
 		t.Fatalf("limit = %d, want it to stop at %d", f.limit, minFramePackets)
 	}
-}
-
-func TestShrunkAimsAtTheShareAndStaysInItsBounds(t *testing.T) {
-	for _, tc := range []struct {
-		limit int
-		share float64
-		want  int
-	}{
-		{64, 0.1, 25},  // 64 * ln 0.40 / ln 0.1 = 25.5
-		{64, 0.45, 32}, // the model says 57, at most half
-		{8, 0.49, 4},   // the model says 10, at most half, and the floor
-		{6, 0.2, 4},    // the floor
-	} {
-		if got := shrunk(tc.limit, tc.share); got != tc.want {
-			t.Errorf("shrunk(%d, %.2f) = %d, want %d", tc.limit, tc.share, got, tc.want)
-		}
-	}
-}
-
-// judgedShare drives a frame cap with readings of a fixed answered share, as
-// a policer answers whatever the lane writes: a tbf or shaper drops by rate,
-// and a frame half the size is answered at the same share. It returns the
-// verdicts, in the order the readings produced them.
-func judgedShare(readings, answered int) []capVerdict {
-	var (
-		f     frameCap
-		track deliveryTrack
-		ts    uint32 = 10_000
-	)
-	verdicts := make([]capVerdict, 0, readings)
-	for range readings {
-		ts += (frameGrowBuckets + 1) * deliveryBucketMs
-		for i := range 100 {
-			f.pushed(&track, ts)
-			if i%4 == 3 {
-				f.wrote(&track, ts)
-			}
-			if i < answered {
-				track.count(ts, 0, 1, 0)
-			}
-		}
-		track.count(ts+2*deliveryBucketMs, 0, 1, 0)
-		_, verdict := f.judge(&track, 64)
-		verdicts = append(verdicts, verdict)
-	}
-	return verdicts
-}
-
-// A path whose loss follows the lane's rate, not chance: shrinking the
-// frames lifts the answered share nowhere, and after two such shrinks the
-// rate is handed to pace (the frames run full again) instead of shrinking
-// on to the floor. Once it holds the rate, a share that keeps falling under
-// the cut line is cut again, and a healthy one leaves it alone.
-func TestFrameCapHandsTheRateToPaceWhenShrinksBuyNothing(t *testing.T) {
-	verdicts := judgedShare(7, 20)
-	rate := 0
-	for i, v := range verdicts {
-		if v == verdictRate {
-			rate = i
-		}
-	}
-	if rate == 0 {
-		t.Fatalf("no reading handed the rate to pace: %v", verdicts)
-	}
-	if verdicts[len(verdicts)-1] != verdictRateCut {
-		t.Fatalf("the share kept under the cut line after the handover, want a cut: %v", verdicts)
-	}
-
-	// Once the share is healthy the judgements say nothing: pace grows back
-	// on its own and the frames stay full.
-	var (
-		f     frameCap
-		track deliveryTrack
-		ts    uint32 = 10_000
-	)
-	healthy := func(answered int) capVerdict {
-		ts += (frameGrowBuckets + 1) * deliveryBucketMs
-		for i := range 100 {
-			f.pushed(&track, ts)
-			if i%4 == 3 {
-				f.wrote(&track, ts)
-			}
-			if i < answered {
-				track.count(ts, 0, 1, 0)
-			}
-		}
-		track.count(ts+2*deliveryBucketMs, 0, 1, 0)
-		_, verdict := f.judge(&track, 64)
-		return verdict
-	}
-	f.handRateToPace()
-	for range 4 {
-		if v := healthy(90); v != verdictNone {
-			t.Fatalf("a healthy share under pace produced %v, want no verdict", v)
-		}
-	}
-	if f.limit != 0 {
-		t.Fatalf("limit = %d under pace, want full frames", f.limit)
-	}
-	f.handBackToFrames()
-	if healthy(20) == verdictRateCut || !f.lossy {
-		t.Fatalf("after the hand back a lossy reading must shrink frames again, not cut rate")
-	}
-}
-
-// A chancy path, where a shrink lifts the answered share as the model
-// predicts, never hands the rate to pace however long it runs.
-func TestFrameCapKeepsItsFramesOnAChancyPath(t *testing.T) {
-	var (
-		f     frameCap
-		track deliveryTrack
-		ts    uint32 = 10_000
-		share        = 0.2
-	)
-	for range 12 {
-		ts += (frameGrowBuckets + 1) * deliveryBucketMs
-		answered := int(share*100 + 0.5)
-		for i := range 100 {
-			f.pushed(&track, ts)
-			if i%4 == 3 {
-				f.wrote(&track, ts)
-			}
-			if i < answered {
-				track.count(ts, 0, 1, 0)
-			}
-		}
-		track.count(ts+2*deliveryBucketMs, 0, 1, 0)
-		read, verdict := f.judge(&track, 64)
-		if verdict == verdictRate || f.rateKept {
-			t.Fatalf("a chancy path handed its rate to pace at share %.2f", read)
-		}
-		// The next reading answers what the model promises for the frames
-		// now in force, or better.
-		share = min(math.Pow(share, float64(max(f.limit, 1))/64), 0.9)
+	single := frameCap{}
+	if single.halve(1) || single.limit != 0 {
+		t.Fatalf("limit = %d for a lane that writes one packet a frame, want none", single.limit)
 	}
 }
 
 // kcpSegmentAt is one KCP segment of a command, a timestamp and a body.
 func kcpSegmentAt(cmd byte, ts uint32, body string) []byte {
 	seg := make([]byte, kcp.IKCP_OVERHEAD+len(body))
+	binary.LittleEndian.PutUint32(seg, kcpConvID)
 	seg[kcpCmdOff] = cmd
 	binary.LittleEndian.PutUint32(seg[kcpTSOff:], ts)
 	binary.LittleEndian.PutUint32(seg[kcpLenOff:], uint32(len(body))) //nolint:gosec // test body
@@ -387,11 +585,16 @@ func kcpSegmentAt(cmd byte, ts uint32, body string) []byte {
 }
 
 func TestStampsOfReadsTheLastPushAndAck(t *testing.T) {
-	segment := kcpSegmentAt
+	segment := func(cmd uint8, ts uint32, data string) []byte { // number ts + 100
+		seg := kcpSegmentAt(cmd, ts, data)
+		binary.LittleEndian.PutUint32(seg[kcpSNOff:], ts+100)
+		return seg
+	}
 	packet := append(append(append(segment(kcp.IKCP_CMD_ACK, 5, ""), segment(kcp.IKCP_CMD_ACK, 6, "")...),
 		segment(kcp.IKCP_CMD_PUSH, 7, "ab")...), segment(kcp.IKCP_CMD_PUSH, 8, "c")...)
-	if st := stampsOf(packet); !st.pushed || !st.acked || st.push != 8 || st.ack != 6 {
-		t.Fatalf("stampsOf = %+v, want push 8 and ack 6", st)
+	want := packetStamp{push: 8, pushSN: 108, ack: 6, pushed: true, acked: true}
+	if st := stampsOf(packet); st != want {
+		t.Fatalf("stampsOf = %+v, want %+v", st, want)
 	}
 	hostile := segment(kcp.IKCP_CMD_ACK, 9, "")
 	binary.LittleEndian.PutUint32(hostile[kcpLenOff:], 0xffffffff)
@@ -420,13 +623,11 @@ func judgeCleanPath(start uint32, steps int) (float64, int) {
 		for range n {
 			f.pushed(&track, ts)
 		}
-		f.wrote(&track, ts)
+		f.wrote(&track, ts, n)
 		sent[ts] = n
-		for range sent[ts-rttMs] {
-			track.count(ts-rttMs, 0, 1, 0)
-		}
+		track.count(ts-rttMs, delivery{acks: sent[ts-rttMs]})
 		delete(sent, ts-rttMs)
-		if share, verdict := f.judge(&track, 64); verdict != verdictNone || share != 0 {
+		if share, _ := f.judge(&track, 64); share != 0 {
 			low = min(low, share)
 		}
 		ts += stepMs
@@ -463,30 +664,33 @@ func TestFrameCapKeepsFullFramesAcrossTheKCPClockWrap(t *testing.T) {
 func TestDeliveryTrackJudgesTheWrappedBucketsInOrder(t *testing.T) {
 	var track deliveryTrack
 	before := uint32(math.MaxUint32 - 100)
-	track.count(before, 1, 0, 1) // a push, answered, just before the wrap
-	track.count(before, 0, 1, 0)
-	track.count(50, 1, 0, 1)  // a push after it, its answer still on its way
-	track.count(300, 1, 0, 1) // and one that is answered already
-	track.count(300, 0, 1, 0)
-	pushes, acks, _ := track.take(0)
-	if pushes != 1 || acks != 1 {
-		t.Fatalf("take = %d pushes, %d acks across the wrap, want the one bucket answered before it: "+
-			"a bucket after the wrap must wait for a later answer like any other", pushes, acks)
+	push, ack := delivery{pushes: 1, frames: 1, sizes: 1}, delivery{acks: 1}
+	track.count(before, push) // answered, just before the wrap
+	track.count(before, ack)
+	track.count(50, push)  // after it, its answer still on its way
+	track.count(300, push) // and one that is answered already
+	track.count(300, ack)
+	if d := track.take(0); d.pushes != 1 || d.acks != 1 {
+		t.Fatalf("take = %+v across the wrap, want the one bucket answered before it: "+
+			"a bucket after the wrap must wait for a later answer like any other", d)
 	}
 }
 
 func TestStampClockUnwrapsAcrossTheWrap(t *testing.T) {
 	var c stampClock
-	if got := c.unwrap(math.MaxUint32 - 100); got != math.MaxUint32-100 {
-		t.Fatalf("first stamp = %d, want it as it came", got)
+	c.pushed(math.MaxUint32 - 100)
+	if c.newest != math.MaxUint32-100 {
+		t.Fatalf("first stamp = %d, want it as it came", c.newest)
 	}
-	if got, want := c.unwrap(50), int64(math.MaxUint32)+51; got != want {
-		t.Fatalf("a stamp past the wrap = %d, want %d", got, want)
+	c.pushed(50)
+	if c.newest != math.MaxUint32+51 {
+		t.Fatalf("a stamp past the wrap = %d, want %d", c.newest, int64(math.MaxUint32)+51)
 	}
-	if got, want := c.unwrap(math.MaxUint32-40), int64(math.MaxUint32)-40; got != want {
+	c.pushed(math.MaxUint32 - 40)
+	if c.newest != math.MaxUint32+51 {
+		t.Fatalf("newest = %d after an older stamp, want the newest one", c.newest)
+	}
+	if got, want := c.at(math.MaxUint32-40), int64(math.MaxUint32)-40; got != want {
 		t.Fatalf("an older stamp = %d, want %d", got, want)
-	}
-	if c.newest != int64(math.MaxUint32)+51 {
-		t.Fatalf("newest = %d, want the newest stamp seen", c.newest)
 	}
 }

@@ -98,12 +98,24 @@ func (r *budgetRelay) allocate(now time.Time) {
 	r.dark = r.budget > 0 && total > r.budget
 }
 
+// What a lane of newLaneTestTransport writes at most, and the budget of a relay
+// that it goes over: more than the half it paces itself down to after a dark
+// spell, so coming back does not trip the relay again by construction. Frames
+// this small are not halved as the lane goes dark, so the pushes held back are
+// all that makes it quiet, and resending what is under way is over the budget
+// for longer than the test waits.
+const (
+	laneTestFPS    = 50
+	laneTestBatch  = minFramePackets
+	laneTestBudget = laneTestFPS * laneTestBatch * (epochHdrLen + kcpMTU + wireCRCLen) * 6 / 10
+)
+
 // newLaneTestTransport is a transport on a relay, with the lane's timers
 // scaled down to the relay's.
 func newLaneTestTransport(t *testing.T, cfg transport.Config, relay *budgetRelay) *streamTransport {
 	t.Helper()
 	cfg.ChannelID = "lane-test"
-	tr := newStreamTransport(&fakeVideoStream{canSend: true}, nil, cfg, Options{FPS: 50, BatchSize: 8})
+	tr := newStreamTransport(&fakeVideoStream{canSend: true}, nil, cfg, Options{FPS: laneTestFPS, BatchSize: laneTestBatch})
 	tr.sampleWriter = relay.write
 	tr.blackoutAfter = 600 * time.Millisecond
 	tr.probeEvery = 100 * time.Millisecond
@@ -124,7 +136,7 @@ func newLaneTestTransport(t *testing.T, cfg transport.Config, relay *budgetRelay
 // that goes quiet once nothing is acknowledged lets the SFU take the stream
 // back, and the transfer keeps moving.
 func TestDataLaneBringsBackAStreamTheSFUStoppedForwarding(t *testing.T) {
-	runLanePair(t, lanePair{toClient: 512 << 10, pull: 768 << 10})
+	runLanePair(t, lanePair{toClient: laneTestBudget, pull: 384 << 10})
 }
 
 // TestDataLanesKeepAnsweringWhileBothAreDark pulls and pushes at once through
@@ -133,14 +145,11 @@ func TestDataLaneBringsBackAStreamTheSFUStoppedForwarding(t *testing.T) {
 // what answers the peer: holding back acknowledgements too leaves each side
 // waiting for the other's, and neither direction comes back.
 func TestDataLanesKeepAnsweringWhileBothAreDark(t *testing.T) {
-	runLanePair(t, lanePair{toClient: 512 << 10, toServer: 512 << 10, pull: 512 << 10, push: 512 << 10})
+	runLanePair(t, lanePair{toClient: laneTestBudget, toServer: laneTestBudget, pull: 256 << 10, push: 256 << 10})
 }
 
 // lanePair is a server and a client on budget relays: the budgets per
-// window each way (zero forwards everything) and what to move each way. A
-// budget is above what a lane paces itself down to after a spell, half of
-// the 560 KiB/s these options allow, so coming back does not trip it again
-// by construction.
+// window each way (zero forwards everything) and what to move each way.
 type lanePair struct {
 	toClient, toServer int
 	pull, push         int
@@ -227,6 +236,7 @@ func kcpSegments(body []byte, cmds ...byte) []byte {
 	var packet []byte
 	for _, cmd := range cmds {
 		hdr := make([]byte, kcp.IKCP_OVERHEAD)
+		binary.LittleEndian.PutUint32(hdr, kcpConvID)
 		hdr[kcpCmdOff] = cmd
 		binary.LittleEndian.PutUint32(hdr[kcpLenOff:], uint32(len(body))) //nolint:gosec // test body
 		packet = append(append(packet, hdr...), body...)
@@ -288,6 +298,70 @@ func TestKCPConnHoldsPushesBackButNotAnswers(t *testing.T) {
 	write(kcpSegments([]byte("d"), push))
 	if len(out) != 5 {
 		t.Fatalf("after the hold: out=%d, want the push through", len(out))
+	}
+}
+
+// TestKCPConnProbesWithAPushOfTheSpell: the push a dark spell kept to probe with
+// goes out stamped with when it was held back. In the next spell the peer's
+// answer to it would tell KCP of a round trip as long as the time between them,
+// and KCP waits for longer than that before it sends anything lost again.
+func TestKCPConnProbesWithAPushOfTheSpell(t *testing.T) {
+	out := make(chan *packetBuffer, 4)
+	c := newKCPConn(out, 4, testEpochHdr(1))
+	push := func(ts uint32) { _, _ = c.WriteTo(kcpSegmentAt(kcp.IKCP_CMD_PUSH, ts, "d"), nil) }
+	c.hold(time.Hour)
+	push(1000)
+	c.hold(0)
+	c.keepProbe(kcpSegmentAt(kcp.IKCP_CMD_PUSH, 1000, "d")) // held back as the spell ended
+	c.hold(time.Hour)
+	c.probe()
+	if len(out) != 0 {
+		t.Fatal("the second spell began with the push the first one kept")
+	}
+	push(141_000)
+	c.probe() // the one the spell began with is due still
+	if len(out) != 1 {
+		t.Fatalf("%d packets out once KCP had sent a push again, want it for a probe", len(out))
+	}
+	if packet := <-out; stampsOf(packet.data[epochHdrLen:]).push != 141_000 {
+		t.Fatalf("the probe is stamped %d", stampsOf(packet.data[epochHdrLen:]).push)
+	}
+}
+
+// TestTheFrameCapIsHeldByWhatItKeptBackItself: the frames are raised once their
+// cap has left data waiting, and not because the pace has.
+func TestTheFrameCapIsHeldByWhatItKeptBackItself(t *testing.T) {
+	tr := newStreamTransport(&fakeVideoStream{canSend: true}, nil,
+		transport.Config{ChannelID: "held-lane"}, Options{FPS: 60, BatchSize: 64})
+	for _, c := range []struct {
+		name          string
+		limit, queued int
+		rate          float64 // of which paceBurst is what may go now
+		held          bool
+	}{
+		{"more than a frame", 8, 20, 0, true},
+		{"all of it went", 8, 8, 0, false},
+		{"there is no cap", 0, 60, 0, false},
+		{"the pace let three out", 8, 20, 70 * kcpMTU, false},
+		{"the pace would have let three out", 2, 20, 70 * kcpMTU, true},
+	} {
+		out := make(chan *packetBuffer, 64)
+		conn := newKCPConn(out, 4, testEpochHdr(1))
+		body := make([]byte, kcpMTU-kcp.IKCP_OVERHEAD)
+		for range c.queued {
+			_, _ = conn.WriteTo(kcpSegments(body, kcp.IKCP_CMD_PUSH), nil)
+		}
+		now := monoNow()
+		lane := &dataLane{
+			out: out, seen: conn, name: "held-lane", frames: frameCap{limit: c.limit},
+			pace: pace{rate: c.rate, creditAt: now - int64(time.Second)},
+		}
+		if !lane.send(tr, now, func([]byte) bool { return true }) {
+			t.Fatalf("%s: nothing was sent", c.name)
+		}
+		if lane.frames.held != c.held {
+			t.Errorf("%s: the cap held data back: %v", c.name, lane.frames.held)
+		}
 	}
 }
 
@@ -385,11 +459,12 @@ func TestKCPConnCountsWhatComesBackForItsPushes(t *testing.T) {
 		binary.BigEndian.PutUint32(crc[:], crc32.Checksum(segs, crcTable))
 		return append(append([]byte(nil), segs...), crc[:]...)
 	}
-	c.delivery.count(1000, 1, 0, 0) // a push went out stamped 1000
+	c.delivery.count(1000, delivery{pushes: 1}) // a push went out stamped 1000
+	c.delivery.count(2000, delivery{pushes: 1})
 	c.deliver(wire(kcpSegmentAt(kcp.IKCP_CMD_ACK, 1000, "")))
 	c.deliver(wire(kcpSegmentAt(kcp.IKCP_CMD_ACK, 2000, ""))) // a later bucket answered
-	if pushes, acks, _ := c.delivery.take(0); pushes != 1 || acks != 1 {
-		t.Fatalf("the conn counted %d pushes and %d answers, want one of each", pushes, acks)
+	if d := c.delivery.take(0); d != (delivery{pushes: 1, acks: 1}) {
+		t.Fatalf("the conn counted %+v, want one push and one answer", d)
 	}
 }
 

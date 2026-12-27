@@ -183,11 +183,11 @@ Enter choice [1-2, default: 1]:
 ### Параметры транспорта (только vp8channel)
 
 ```
-VP8 FPS [default: 25]:
-VP8 batch size (frames per tick) [default: 1]:
+VP8 FPS [default: 60]:
+VP8 batch size (packets per tick) [default: 64]:
 ```
 
-Жми Enter, если устраивают `25` и `1`.
+Жми Enter, если устраивают `60` и `64`: вместе они ограничивают скорость одного клиента, это около 28 Мбит/с.
 
 ### Параметры транспорта (только seichannel)
 

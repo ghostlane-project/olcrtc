@@ -39,7 +39,7 @@ const (
 	defaultVideoHeight     = 1080
 	defaultVideoFPS        = 30
 	defaultVideoQRRecovery = "low"
-	defaultVP8FPS          = 30
+	defaultVP8FPS          = 60
 	defaultVP8BatchSize    = 64
 	defaultSEIFPS          = 30
 	defaultSEIBatchSize    = 64

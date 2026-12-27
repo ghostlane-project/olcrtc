@@ -61,7 +61,7 @@ Payload не используется.
 | Ключ | YAML поле | Описание |
 |------|-----------|----------|
 | `vp8-fps` | `vp8.fps` | FPS VP8 потока |
-| `vp8-batch` | `vp8.batch_size` | Кадров за тик |
+| `vp8-batch` | `vp8.batch_size` | Пакетов за тик |
 
 ### seichannel
 

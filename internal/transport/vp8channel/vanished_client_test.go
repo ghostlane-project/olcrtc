@@ -28,15 +28,17 @@ func TestAVanishedClientStopsCostingTheRoomBandwidth(t *testing.T) {
 	t.Logf("server wrote %d KiB in the window without the hold, %d KiB with it",
 		flooded/1024, held/1024)
 
-	// Without the hold this is megabytes a second into the track every other
-	// client downloads through; if it is not, the experiment did not
-	// reproduce the flood and proves nothing about the hold.
-	if flooded < 2*1024*1024 {
+	const allowed = 256 * 1024
+	// Without the hold this is what every lane had under way, over and over,
+	// into the track every other client downloads through; if it is not well
+	// over what is allowed with it, the experiment did not reproduce the flood
+	// and proves nothing about the hold.
+	if flooded < 2*allowed {
 		t.Fatalf("the flood did not reproduce: %d KiB in the window", flooded/1024)
 	}
 	// With it, what is left is the probe: one held-back push per probeEvery,
 	// plus the pump's keyframes.
-	if held > 512*1024 {
+	if held > allowed {
 		t.Fatalf("a vanished client still cost the room %d KiB in two seconds", held/1024)
 	}
 }

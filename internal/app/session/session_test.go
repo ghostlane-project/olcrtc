@@ -48,7 +48,7 @@ func TestApplyTransportDefaults(t *testing.T) {
 		{
 			name: "vp8",
 			in:   Config{Transport: transportVP8},
-			want: Config{Transport: transportVP8, VP8: VP8Config{FPS: 30, BatchSize: 64}},
+			want: Config{Transport: transportVP8, VP8: VP8Config{FPS: 60, BatchSize: 64}},
 		},
 		{
 			name: "sei",

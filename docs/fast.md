@@ -183,11 +183,11 @@ Then the script asks for width/height, QR error correction, fragment size (or ti
 ### Transport settings (vp8channel only)
 
 ```
-VP8 FPS [default: 25]:
-VP8 batch size (frames per tick) [default: 1]:
+VP8 FPS [default: 60]:
+VP8 batch size (packets per tick) [default: 64]:
 ```
 
-Press Enter if `25` and `1` are fine.
+Press Enter if `60` and `64` are fine: together they bound the speed of one client, about 28 Mbit/s.
 
 ### Transport settings (seichannel only)
 

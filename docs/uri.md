@@ -61,7 +61,7 @@ No payload.
 | Key | YAML field | Description |
 |------|-----------|----------|
 | `vp8-fps` | `vp8.fps` | VP8 stream FPS |
-| `vp8-batch` | `vp8.batch_size` | Frames per tick |
+| `vp8-batch` | `vp8.batch_size` | Packets per tick |
 
 ### seichannel
 

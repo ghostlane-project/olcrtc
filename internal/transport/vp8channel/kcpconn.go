@@ -102,9 +102,19 @@ type kcpConn struct {
 	room      chan struct{}
 
 	// peerWindow is the widest receive window the peer has named, in segments,
-	// zero until it has said anything (noteWindow).
+	// zero until it has said anything (notePeer).
 	// ai-generated: the field.
 	peerWindow atomic.Int64
+
+	// longest is the longest packet the peer has sent, in bytes, which says
+	// whether it has these lanes (rcvWindow).
+	// ai-generated: the field.
+	longest atomic.Int64
+
+	// sent is the number of the push KCP sends next, answered that of the
+	// oldest one the peer still waits for (noteSent, notePeer, underway).
+	// ai-generated: both fields.
+	sent, answered atomic.Uint32
 
 	// delivery counts the packets with a push the data lane writes and the
 	// acknowledgements that come back for them, for the lane's frame cap.
@@ -248,13 +258,7 @@ func (c *kcpConn) deliver(payload []byte) {
 		c.corrupt.Add(1)
 		return
 	}
-	if answers(body) { // ai-generated: issue #12
-		c.lastAck.Store(monoNow())
-	}
-	c.noteWindow(body)
-	if st := stampsOf(body); st.acked { // ai-generated: issue #12
-		c.delivery.count(st.ack, 0, 1, 0)
-	}
+	c.notePeer(body) // ai-generated: issue #12
 	packet := acquirePacketBuffer(&c.inPools, len(body))
 	copy(packet.data, body)
 	select {
@@ -268,21 +272,90 @@ func (c *kcpConn) deliver(payload []byte) {
 	}
 }
 
-// noteWindow reads the receive window the peer names in every segment. The
-// widest is its size: a narrower one says how much of it is taken just then.
+// notePeer reads what a packet of the peer's says of the pushes: the last one
+// it acknowledges and, in every segment, the one it still waits for. Beside that
+// stands its receive window. The widest it has named is its size: a narrower one
+// says how much of it is taken just then. And its length says which lanes the
+// peer has, see rcvWindow.
+//
+// Anyone in the room can send one. A packet of another conversation goes no
+// further than KCP and says nothing here either, and what the peer waits for is
+// never past what went out.
 //
 // ai-generated: the whole method.
-func (c *kcpConn) noteWindow(body []byte) {
-	if len(body) < kcp.IKCP_OVERHEAD {
+func (c *kcpConn) notePeer(body []byte) {
+	if len(body) < kcp.IKCP_OVERHEAD || binary.LittleEndian.Uint32(body) != kcpConvID {
 		return
 	}
-	wnd := int64(binary.LittleEndian.Uint16(body[kcpWndOff:]))
+	if answers(body) {
+		c.lastAck.Store(monoNow())
+	}
+	if st := stampsOf(body); st.acked {
+		c.delivery.count(st.ack, delivery{acks: 1})
+	}
+	if una := binary.LittleEndian.Uint32(body[kcpUNAOff:]); ahead(una, c.sent.Load()) <= 0 {
+		later(&c.answered, una)
+	}
+	most(&c.peerWindow, int64(binary.LittleEndian.Uint16(body[kcpWndOff:])))
+	most(&c.longest, int64(len(body)))
+}
+
+// most raises v to n.
+//
+// ai-generated: the whole function.
+func most(v *atomic.Int64, n int64) {
 	for {
-		widest := c.peerWindow.Load()
-		if wnd <= widest || c.peerWindow.CompareAndSwap(widest, wnd) {
+		was := v.Load()
+		if n <= was || v.CompareAndSwap(was, n) {
 			return
 		}
 	}
+}
+
+// rcvWindow is the receive window a constrained host names its peer for data,
+// by the longest packet it has had from it (kcpOldPeerRcvWnd).
+//
+// ai-generated: the whole method.
+func (c *kcpConn) rcvWindow() int {
+	if c.longest.Load() == kcpMTU {
+		return kcpConstrainedRcvWnd
+	}
+	return kcpOldPeerRcvWnd
+}
+
+// noteSent reads the number of the last push of a packet KCP sends.
+//
+// ai-generated: the whole method.
+func (c *kcpConn) noteSent(packet []byte) {
+	if st := stampsOf(packet); st.pushed {
+		later(&c.sent, st.pushSN+1)
+	}
+}
+
+// later raises a segment number to sn. The numbers wrap.
+//
+// ai-generated: the whole function.
+func later(number *atomic.Uint32, sn uint32) {
+	for {
+		was := number.Load()
+		if ahead(sn, was) <= 0 || number.CompareAndSwap(was, sn) {
+			return
+		}
+	}
+}
+
+// ahead is how far a push is in front of another, less than zero behind it.
+//
+// ai-generated: the whole function.
+func ahead(push, other uint32) int {
+	return int(int32(push - other)) //nolint:gosec // the signed difference is the point
+}
+
+// underway is how many pushes are not answered yet, counted from the oldest.
+//
+// ai-generated: the whole method.
+func (c *kcpConn) underway() int {
+	return max(ahead(c.sent.Load(), c.answered.Load()), 0)
 }
 
 // warnRateLimitedf emits at most one warning per warnInterval so a sustained
@@ -336,12 +409,21 @@ func (c *kcpConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	}
 }
 
-// hold has WriteTo drop pushes but one per every; zero lets them all through.
+// hold has WriteTo drop pushes but one per every; zero lets them all through,
+// and the push kept to probe with goes. Left for the next dark spell it went
+// out with the stamp of this one, and KCP took all the time between the two for
+// a round trip: its timer went to a minute, and one more loss left the lane
+// silent for as long.
 //
 // ai-generated: issue #12.
 func (c *kcpConn) hold(every time.Duration) {
 	c.probeAt.Store(0)
 	c.holdEvery.Store(int64(every))
+	if every == 0 {
+		c.probeMu.Lock()
+		c.probeBuf = c.probeBuf[:0]
+		c.probeMu.Unlock()
+	}
 }
 
 // withheld reports whether WriteTo drops p: a push, while pushes are held
@@ -363,8 +445,10 @@ func (c *kcpConn) withheld(p []byte) bool {
 // ai-generated: issue #12.
 func (c *kcpConn) keepProbe(p []byte) {
 	c.probeMu.Lock()
-	c.probeBuf = append(c.probeBuf[:0], p...)
-	c.probeMu.Unlock()
+	defer c.probeMu.Unlock()
+	if c.holdEvery.Load() != 0 { // the spell may have ended since p was held back
+		c.probeBuf = append(c.probeBuf[:0], p...)
+	}
 }
 
 // probe sends the newest push held back, once per hold interval, so the peer
@@ -376,18 +460,17 @@ func (c *kcpConn) keepProbe(p []byte) {
 // ai-generated: the whole function (issue #12).
 func (c *kcpConn) probe() {
 	every := c.holdEvery.Load()
-	if every == 0 {
-		return
-	}
-	now := monoNow()
-	at := c.probeAt.Load()
-	if now < at || !c.probeAt.CompareAndSwap(at, now+every) {
+	now, at := monoNow(), c.probeAt.Load()
+	if every == 0 || now < at {
 		return
 	}
 	c.probeMu.Lock()
 	c.probeOut = append(c.probeOut[:0], c.probeBuf...)
 	c.probeMu.Unlock()
-	if len(c.probeOut) == 0 {
+	if len(c.probeOut) == 0 { // due still, for the next push held back
+		return
+	}
+	if !c.probeAt.CompareAndSwap(at, now+every) {
 		return
 	}
 	// The lane's own writer calls this, and it is what drains the queue, so
@@ -402,6 +485,7 @@ func (c *kcpConn) probe() {
 }
 
 func (c *kcpConn) WriteTo(p []byte, _ net.Addr) (int, error) {
+	c.noteSent(p)
 	if c.withheld(p) { // ai-generated: issue #12, as a full path would drop it
 		return len(p), nil
 	}

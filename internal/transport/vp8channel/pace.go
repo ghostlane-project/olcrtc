@@ -38,13 +38,13 @@ const (
 	paceBurst = 50 * time.Millisecond
 	// paceQuarter is one bucket of the sent history: sentRate is the
 	// busiest four of them in a row, a second, over the last sixteen. A
-	// lane counts its path dark two seconds after the last answer, so the
+	// lane counts its path dark three seconds after the last answer, so the
 	// second that went over the budget lies further back than that.
 	paceQuarter = 250 * time.Millisecond
 )
 
 // pace caps what a data lane writes once the lane has been dark: half of
-// what it was writing, raised by an eighth every grow interval in which the
+// what it was writing, raised by a quarter every grow interval in which the
 // cap held data back, and lifted once it passes what the lane can write
 // anyway. Times are monoNow values.
 type pace struct {
@@ -111,18 +111,6 @@ func (s *pace) slow(now int64, sent, full float64) bool {
 	s.rate = max(sent/2, minPaceRate)
 	s.credit, s.creditAt, s.held, s.grownAt = 0, now, false, now
 	return true
-}
-
-// cutTo caps the lane at delivered, the rate its packets were getting
-// through at: the loss was read as following the lane's rate (a policer or
-// shaper that drops, an SFU budget by rate), where half of what is written
-// is retransmission and only a rate at what survives carries anything. The
-// guards of slow do not apply: the evidence is the path's own answer, not a
-// guess at what took it over a budget. The cap grows back a quarter at a
-// time as pace ever did, and the lane that overruns is cut here again.
-func (s *pace) cutTo(delivered float64) {
-	s.rate = max(delivered, minPaceRate)
-	s.credit, s.creditAt, s.held, s.grownAt = 0, monoNow(), false, monoNow()
 }
 
 // grow raises the cap by a quarter when it held data back for a whole grow

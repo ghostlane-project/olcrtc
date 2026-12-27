@@ -5,6 +5,7 @@ import (
 	"hash/crc32"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,18 +26,14 @@ const agedPayload = 16 << 10
 const laneRounds = 12
 
 // fullLane is a client and a server over a path that loses nothing, and a
-// sender on one side that always has more for the lane. tap sees the frames of
-// that direction and arrived its messages. It returns the most a lane carries,
-// a second after the sender began.
-func fullLane(
-	t *testing.T, opts Options, delay time.Duration, down bool, tap, arrived func([]byte),
-) float64 {
+// sender on one side that always has more for the lane. path is the relay it
+// writes to and arrived gets its messages. It returns the most a lane carries, a
+// second after the sender began.
+func fullLane(t *testing.T, opts Options, path *lossyRelay, down bool, arrived func([]byte)) float64 {
 	t.Helper()
-	toClient, toServer := newLossyRelay(0, delay, 1), newLossyRelay(0, delay, 2)
-	if down {
-		toClient.tap = tap
-	} else {
-		toServer.tap = tap
+	toClient, toServer := path, newLossyRelay(0, path.delay, 2)
+	if !down {
+		toClient, toServer = toServer, toClient
 	}
 	client := newRelayTestTransport(t, transport.Config{OnData: arrived}, toServer, opts)
 	server := newRelayTestTransport(t, transport.Config{
@@ -87,7 +84,8 @@ func TestAFullLaneKeepsLittleInFrontOfWhatIsSentNext(t *testing.T) {
 				mu   sync.Mutex
 				ages []time.Duration
 			)
-			full := fullLane(t, Options{FPS: 30, BatchSize: 16}, 10*time.Millisecond, tc.down, nil, func(b []byte) {
+			path := newLossyRelay(0, 10*time.Millisecond, 1)
+			full := fullLane(t, Options{FPS: 30, BatchSize: 16}, path, tc.down, func(b []byte) {
 				if len(b) == agedPayload {
 					mu.Lock()
 					defer mu.Unlock()
@@ -122,6 +120,41 @@ func TestAFullLaneKeepsLittleInFrontOfWhatIsSentNext(t *testing.T) {
 	}
 }
 
+// TestALaneKeepsLittleInTheQueueOfASlowLine: both kinds of lanes, a client's and
+// the one a server has for each of its peers, ask their session for its round
+// trip and keep no more under way than a line of 5 Mbit/s takes. By its peer's
+// window alone a lane has four megabytes there, seven seconds of the line.
+func TestALaneKeepsLittleInTheQueueOfASlowLine(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		down bool
+	}{{"server to client", true}, {"client to server", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := newLossyRelay(0, 25*time.Millisecond, 1)
+			path.rate = 5e6 / 8
+			var came atomic.Int64
+			fullLane(t, Options{FPS: 60, BatchSize: 64}, path, tc.down, func(b []byte) { came.Add(int64(len(b))) })
+			for range laneRounds {
+				began, longest := time.Now(), time.Duration(0)
+				came.Store(0)
+				for time.Since(began) < time.Second {
+					longest = max(longest, path.standing())
+					time.Sleep(10 * time.Millisecond)
+				}
+				carried := float64(came.Load()) / time.Since(began).Seconds()
+				t.Logf("%.0f of %.0f KiB/s with up to %s in the line's queue", carried/1024, path.rate/1024,
+					longest.Round(time.Millisecond))
+				if carried >= path.rate/2 && longest <= 300*time.Millisecond {
+					return
+				}
+			}
+			t.Error("in no second did the lane keep the line busy with a short queue in it")
+		})
+	}
+}
+
 // TestAPathThatLosesNothingCarriesNothingTwice fills a lane over a path that
 // loses nothing and counts the segments that go out more than once. A lane
 // writes and answers once a frame, so an acknowledgement is up to two frames
@@ -134,7 +167,8 @@ func TestAPathThatLosesNothingCarriesNothingTwice(t *testing.T) {
 		seen          = make(map[uint32]struct{})
 		pushed, again int
 	)
-	full := fullLane(t, Options{FPS: 60, BatchSize: 64}, 25*time.Millisecond, true, func(frame []byte) {
+	path := newLossyRelay(0, 25*time.Millisecond, 1)
+	path.tap = func(frame []byte) {
 		if _, src, _, ok := parseEpochHeader(frame); !ok || src&controlEpochFlag != 0 {
 			return
 		}
@@ -152,7 +186,8 @@ func TestAPathThatLosesNothingCarriesNothingTwice(t *testing.T) {
 				pushed++
 			}
 		})
-	}, func([]byte) {})
+	}
+	full := fullLane(t, Options{FPS: 60, BatchSize: 64}, path, true, func([]byte) {})
 	take := func() (int, int) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -175,7 +210,6 @@ func TestAPathThatLosesNothingCarriesNothingTwice(t *testing.T) {
 
 // pushSNs is the sequence numbers of a KCP packet's pushes.
 func pushSNs(segs []byte) []uint32 {
-	const kcpSNOff = 12
 	var sns []uint32
 	for len(segs) >= kcp.IKCP_OVERHEAD {
 		if segs[kcpCmdOff] == kcp.IKCP_CMD_PUSH {

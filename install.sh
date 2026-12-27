@@ -388,7 +388,7 @@ fi
 VIDEO_W=1920; VIDEO_H=1080; VIDEO_FPS=30
 VIDEO_CODEC="qrcode"; VIDEO_QR_SIZE=0; VIDEO_QR_RECOVERY="low"
 VIDEO_TILE_MODULE=4; VIDEO_TILE_RS=20
-VP8_FPS=25; VP8_BATCH=1
+VP8_FPS=60; VP8_BATCH=64
 SEI_FPS=60; SEI_BATCH=64; SEI_FRAG=900; SEI_ACK=2000
 
 if [ "$TRANSPORT" = "videochannel" ]; then
@@ -439,11 +439,11 @@ if [ "$TRANSPORT" = "vp8channel" ]; then
     echo ""
     echo "--- VP8channel settings ---"
 
-    read -p "VP8 FPS [default: 25]: " VP8FPS_INPUT
-    VP8_FPS=${VP8FPS_INPUT:-25}
+    read -p "VP8 FPS [default: 60]: " VP8FPS_INPUT
+    VP8_FPS=${VP8FPS_INPUT:-60}
 
-    read -p "VP8 batch size (frames per tick) [default: 1]: " VP8BATCH_INPUT
-    VP8_BATCH=${VP8BATCH_INPUT:-1}
+    read -p "VP8 batch size (packets per tick) [default: 64]: " VP8BATCH_INPUT
+    VP8_BATCH=${VP8BATCH_INPUT:-64}
 fi
 
 if [ "$TRANSPORT" = "seichannel" ]; then
