@@ -243,6 +243,9 @@ type LocalTarget struct {
 	pairs      []Pair
 	jitsiHosts []string
 	probe      func(ctx context.Context, host string) bool
+	// lookup resolves the host of an override's room (tests swap it).
+	// ai-generated: this field.
+	lookup func(ctx context.Context, host string) ([]string, error)
 	// saluteJazzRoom makes a fresh SaluteJazz room (SaluteJazzRoom; tests
 	// swap it).
 	saluteJazzRoom func(ctx context.Context) (string, error)
@@ -284,7 +287,7 @@ func NewLocalTarget(opts LocalOptions) (*LocalTarget, error) {
 		return nil, err
 	}
 	t := &LocalTarget{opts: opts, pairs: pairs, probe: ProbeHTTPS, saluteJazzRoom: SaluteJazzRoom, linkWait: linkBudget,
-		portalClient: mintClient()}
+		portalClient: mintClient(), lookup: net.DefaultResolver.LookupHost}
 	if slices.Contains(opts.Providers, providerJitsi) {
 		if t.jitsiHosts, err = JitsiHosts(opts.Instances, opts.JitsiHosts); err != nil {
 			return nil, err
@@ -496,6 +499,14 @@ func (t *LocalTarget) endpoint(ctx context.Context, p Pair) (Endpoint, error) {
 	if err != nil {
 		return Endpoint{}, err
 	}
+	// ai-generated: a server's ICE trace names the bridge by its address, and
+	// an override's host is a secret; the instance list is public.
+	var withheld []string
+	if p.Provider == providerJitsi && len(jitsiHostList(t.opts.JitsiHosts)) > 0 {
+		if withheld, err = roomAddresses(ctx, room, t.lookup); err != nil {
+			return Endpoint{}, err
+		}
+	}
 	key, err := NewKey()
 	if err != nil {
 		return Endpoint{}, err
@@ -507,7 +518,7 @@ func (t *LocalTarget) endpoint(ctx context.Context, p Pair) (Endpoint, error) {
 	// VP8FPS and VP8Batch are the app's vp8channel numbers.
 	return Endpoint{Provider: p.Provider, Transport: p.Transport, Room: room, Key: key, Channel: channel,
 		ClientToken: t.clientToken(p.Provider),
-		DNS:         t.opts.DNS, VP8FPS: 60, VP8Batch: 64, DTLSProfile: t.opts.DTLSProfile}, nil
+		DNS:         t.opts.DNS, VP8FPS: 60, VP8Batch: 64, DTLSProfile: t.opts.DTLSProfile, Withheld: withheld}, nil
 }
 
 // room is where the pair's server goes: a fresh room on a Jitsi host that
