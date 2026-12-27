@@ -22,7 +22,8 @@ type LinkConfig struct {
 	ChannelID     string
 	DNSServer     string
 	DTLSProfile   engine.DTLSProfile
-	ICELocalIP    netip.Addr // ai-generated: the field (net.ice_local_ip)
+	ICELocalIP    netip.Addr       // ai-generated: the field (net.ice_local_ip)
+	ICEUDPPorts   engine.PortRange // ai-generated: the field (net.ice_udp_ports)
 	Options       transport.Options
 	Traffic       transport.TrafficConfig
 }
@@ -62,7 +63,8 @@ func BuildTransportConfig(base LinkConfig, role LinkRoleConfig) transport.Config
 		OnPeerDatagram:      role.OnPeerDatagram,
 		DNSServer:           base.DNSServer,
 		DTLSProfile:         base.DTLSProfile,
-		ICELocalIP:          base.ICELocalIP, // ai-generated (net.ice_local_ip)
+		ICELocalIP:          base.ICELocalIP,  // ai-generated (net.ice_local_ip)
+		ICEUDPPorts:         base.ICEUDPPorts, // ai-generated (net.ice_udp_ports)
 		Resolver:            Resolver(role.Resolver, base.DNSServer),
 		ProxyAddr:           role.ProxyAddr,
 		ProxyPort:           role.ProxyPort,

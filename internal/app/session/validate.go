@@ -158,6 +158,9 @@ func validateCommon(cfg Config) error {
 	if _, err := engine.ParseICELocalIP(cfg.ICELocalIP); err != nil {
 		return err //nolint:wrapcheck // the error names the key and the value
 	}
+	if _, err := engine.ParseICEUDPPorts(cfg.ICEUDPPorts); err != nil { // ai-generated (net.ice_udp_ports)
+		return err //nolint:wrapcheck // the error names the key and the value
+	}
 	return nil
 }
 

@@ -20,8 +20,9 @@ func (s *Server) bringUpLink(ctx context.Context, cfg Config, cancel context.Can
 		URL: cfg.URL, Token: cfg.Token, ProviderToken: cfg.ProviderToken,
 		HostPair:  cfg.HostPair, // ai-generated (auth.pair_url, auth.pair_file)
 		ChannelID: cfg.ChannelID, DNSServer: s.dnsServer, DTLSProfile: cfg.DTLSProfile,
-		ICELocalIP: cfg.ICELocalIP, // ai-generated (net.ice_local_ip)
-		Options:    cfg.TransportOptions, Traffic: cfg.Traffic,
+		ICELocalIP:  cfg.ICELocalIP,  // ai-generated (net.ice_local_ip)
+		ICEUDPPorts: cfg.ICEUDPPorts, // ai-generated (net.ice_udp_ports)
+		Options:     cfg.TransportOptions, Traffic: cfg.Traffic,
 	}, s.linkRole())
 	ln, err := transport.New(ctx, cfg.Transport, linkCfg)
 	if err != nil {

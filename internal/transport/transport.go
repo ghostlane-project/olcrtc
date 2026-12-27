@@ -266,6 +266,10 @@ type Config struct {
 	// allocations.
 	// The zero value gathers on every address. ai-generated.
 	ICELocalIP netip.Addr
+	// ICEUDPPorts is net.ice_udp_ports, the range ICE takes the local ports of
+	// its host and server reflexive candidates from; the zero value takes any.
+	// ai-generated.
+	ICEUDPPorts engine.PortRange
 
 	// RequireTargetedPeer makes single-peer engines ignore broadcast frames
 	// from unrelated olcrtc clients until a peer sends a frame addressed to
@@ -303,7 +307,8 @@ func (c Config) EngineConfig() enginebuiltin.Config {
 		DNSServer:           c.DNSServer,
 		Resolver:            c.Resolver,
 		DTLSProfile:         c.DTLSProfile,
-		ICELocalIP:          c.ICELocalIP, // ai-generated (net.ice_local_ip)
+		ICELocalIP:          c.ICELocalIP,  // ai-generated (net.ice_local_ip)
+		ICEUDPPorts:         c.ICEUDPPorts, // ai-generated (net.ice_udp_ports)
 		ProxyAddr:           c.ProxyAddr,
 		ProxyPort:           c.ProxyPort,
 		RequireTargetedPeer: c.RequireTargetedPeer,

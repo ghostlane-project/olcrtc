@@ -11,6 +11,7 @@ import (
 
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
 	"github.com/openlibrecommunity/olcrtc/internal/server"
+	"github.com/openlibrecommunity/olcrtc/internal/transport"
 )
 
 // The server's per-stream traffic line keeps the session and the byte counts
@@ -103,6 +104,54 @@ func TestValidateRefusesABadICELocalIP(t *testing.T) {
 		cfg.ICELocalIP = bad
 		if err := Validate(cfg); !errors.Is(err, engine.ErrICELocalIP) {
 			t.Errorf("Validate(ice_local_ip %q) = %v, want ErrICELocalIP", bad, err)
+		}
+	}
+}
+
+// A range nobody can read stops the server and makes a profile invalid; it does
+// not become "any port". ai-generated (net.ice_udp_ports).
+func TestABadICEUDPPortsIsRefused(t *testing.T) {
+	if err := Run(context.Background(), Config{Mode: "srv", ICEUDPPorts: "39999-30000"}); !errors.Is(err, engine.ErrICEUDPPorts) {
+		t.Fatalf("Run: err = %v, want ErrICEUDPPorts", err)
+	}
+	RegisterDefaults()
+	cfg := ApplyDefaults(Config{
+		Mode: ModeSrv, Provider: "jitsi", Transport: "datachannel", RoomID: "https://meet.example/room",
+		KeyHex: "0000000000000000000000000000000000000000000000000000000000000001", DNSServer: "8.8.8.8:53",
+		ICEUDPPorts: "30000-39999",
+	})
+	if err := Validate(cfg); err != nil {
+		t.Fatalf("Validate with a good ice_udp_ports: %v", err)
+	}
+	cfg.ICEUDPPorts = "30000"
+	if err := Validate(cfg); !errors.Is(err, engine.ErrICEUDPPorts) {
+		t.Fatalf("Validate = %v, want ErrICEUDPPorts", err)
+	}
+}
+
+// A server's range reaches the transport it opens its room with, through every
+// config between the two; none given, none. ai-generated (net.ice_udp_ports).
+func TestTheICEUDPPortsReachTheTransport(t *testing.T) {
+	RegisterDefaults()
+	const name = "ice-ports-probe"
+	errSeen := errors.New("seen")
+	var got transport.Config
+	transport.Register(name, func(_ context.Context, cfg transport.Config) (transport.Transport, error) {
+		got = cfg
+		return nil, errSeen
+	})
+	for value, want := range map[string]engine.PortRange{"30000-39999": {Low: 30000, High: 39999}, "": {}} {
+		got = transport.Config{ICEUDPPorts: engine.PortRange{Low: 1, High: 1}}
+		err := Run(context.Background(), Config{
+			Mode: ModeSrv, Provider: "jitsi", Transport: name, RoomID: "https://meet.example/room",
+			KeyHex: "0000000000000000000000000000000000000000000000000000000000000001", DNSServer: "8.8.8.8:53",
+			ICEUDPPorts: value,
+		})
+		if !errors.Is(err, errSeen) {
+			t.Fatalf("Run with %q: err = %v, want the probe's own", value, err)
+		}
+		if got.ICEUDPPorts != want {
+			t.Fatalf("the transport was given %+v for %q, want %+v", got.ICEUDPPorts, value, want)
 		}
 	}
 }

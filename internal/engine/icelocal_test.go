@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -149,6 +150,22 @@ func hostIPv4s(t *testing.T) (netip.Addr, []netip.Addr) {
 
 func gatherHostAddrs(t *testing.T, opts PionSettingsOptions) []string {
 	t.Helper()
+	found := gatherHostCandidates(t, opts)
+	addrs := make([]string, len(found))
+	for i, c := range found {
+		addrs[i] = c.addr
+	}
+	return addrs
+}
+
+// hostCandidate is a host candidate's address and port.
+type hostCandidate struct {
+	addr string
+	port int
+}
+
+func gatherHostCandidates(t *testing.T, opts PionSettingsOptions) []hostCandidate {
+	t.Helper()
 	apply, err := NewPionSettings(opts)
 	if err != nil {
 		t.Fatalf("NewPionSettings: %v", err)
@@ -176,14 +193,18 @@ func gatherHostAddrs(t *testing.T, opts PionSettingsOptions) []string {
 	case <-time.After(10 * time.Second):
 		t.Fatal("gathering did not complete")
 	}
-	var addrs []string
+	var found []hostCandidate
 	for _, line := range strings.Split(pc.LocalDescription().SDP, "\n") {
 		fields := strings.Fields(strings.TrimSpace(line))
 		if len(fields) >= 8 && strings.HasPrefix(fields[0], "a=candidate:") && fields[7] == "host" {
-			addrs = append(addrs, fields[4])
+			port, portErr := strconv.Atoi(fields[5])
+			if portErr != nil {
+				t.Fatalf("candidate %q: %v", line, portErr)
+			}
+			found = append(found, hostCandidate{addr: fields[4], port: port})
 		}
 	}
-	return addrs
+	return found
 }
 
 func TestParseICELocalIPRefusesWhatNoInterfaceGathersOn(t *testing.T) {

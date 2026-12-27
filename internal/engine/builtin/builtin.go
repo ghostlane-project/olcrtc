@@ -60,7 +60,8 @@ type Config struct {
 	DNSServer           string
 	Resolver            protect.Lookup
 	DTLSProfile         engine.DTLSProfile
-	ICELocalIP          netip.Addr // ai-generated: the field (net.ice_local_ip)
+	ICELocalIP          netip.Addr       // ai-generated: the field (net.ice_local_ip)
+	ICEUDPPorts         engine.PortRange // ai-generated: the field (net.ice_udp_ports)
 	ProxyAddr           string
 	ProxyPort           int
 	RequireTargetedPeer bool
@@ -198,6 +199,7 @@ func engineConfig(
 		Resolver:            cfg.Resolver,
 		DTLSProfile:         cfg.DTLSProfile,
 		ICELocalIP:          cfg.ICELocalIP,
+		ICEUDPPorts:         cfg.ICEUDPPorts,
 		ProxyAddr:           cfg.ProxyAddr,
 		ProxyPort:           cfg.ProxyPort,
 		RequireTargetedPeer: cfg.RequireTargetedPeer,

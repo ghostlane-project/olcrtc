@@ -174,7 +174,8 @@ type Config struct {
 	UnsafeAllowPrivateTargets bool
 	DNSServer                 string
 	DTLSProfile               engine.DTLSProfile
-	ICELocalIP                netip.Addr // ai-generated: the field (net.ice_local_ip)
+	ICELocalIP                netip.Addr       // ai-generated: the field (net.ice_local_ip)
+	ICEUDPPorts               engine.PortRange // ai-generated: the field (net.ice_udp_ports)
 	Resolver                  protect.Lookup
 	SOCKSProxyAddr            string
 	SOCKSProxyPort            int
