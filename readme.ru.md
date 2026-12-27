@@ -12,11 +12,9 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/ghostlane-project/olcrtc?color=b5f23d&labelColor=07080d" alt="License: Apache-2.0"></a>
-  <a href="https://github.com/ghostlane-project/olcrtc/releases"><img src="https://img.shields.io/github/v/release/ghostlane-project/olcrtc?color=b5f23d&labelColor=07080d&label=release" alt="Последний релиз"></a>
-  <img src="https://img.shields.io/github/go-mod/go-version/ghostlane-project/olcrtc/proofkit?label=go&color=b5f23d&labelColor=07080d" alt="Go version">
+  <a href="LICENSE"><img src="docs/badges/license-apache-2.0.svg" alt="License: Apache-2.0"></a>
   <a href="https://github.com/ghostlane-project/olcrtc/actions/workflows/ci.yml"><img src="https://github.com/ghostlane-project/olcrtc/actions/workflows/ci.yml/badge.svg?branch=proofkit" alt="CI"></a>
-  <a href="https://opencollective.com/ghostlane"><img src="https://img.shields.io/badge/funding-Open_Collective-b5f23d?labelColor=07080d&logo=opencollective&logoColor=white" alt="Funding: Open Collective"></a>
+  <a href="https://opencollective.com/ghostlane"><img src="docs/badges/funding.svg" alt="Funding: Open Collective"></a>
 </p>
 
 <p align="center">Спасибо VPN-сервисам, которые помогают тестировать olcRTC.</p>
