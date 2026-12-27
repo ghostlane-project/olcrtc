@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"slices"
@@ -76,14 +77,14 @@ func mintPair(
 // session id, and the token call.
 func (m *minter) pair(ctx context.Context) (authBitrix24.Pair, error) {
 	var none authBitrix24.Pair
-	page, status, err := m.page(ctx, "")
+	page, status, err := m.page(ctx)
 	if err != nil {
 		return none, err
 	}
 	if status != http.StatusOK || page.ChatID == "" {
 		return none, fmt.Errorf("%w: conference page: status %d, no chat id", errMint, status)
 	}
-	signed, status, err := m.page(ctx, m.session)
+	signed, status, err := m.signedPage(ctx)
 	switch {
 	case err != nil:
 		return none, err
@@ -97,6 +98,30 @@ func (m *minter) pair(ctx context.Context) (authBitrix24.Pair, error) {
 	return m.token(ctx, page.ChatID, signed.SessID)
 }
 
+// signedPage loads the page with the session's cookies, and from here on every
+// request brings them and what the portal set on top of them. The PHP part of
+// a session runs out within a day and the stored login beside it lasts a year:
+// the portal then signs its user in at each request, into a session of that
+// request's own, so a token call that did not bring the one the signed-in page
+// started would be invalid_csrf for good.
+func (m *minter) signedPage(ctx context.Context) (authBitrix24.GuestPage, int, error) {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return authBitrix24.GuestPage{}, 0, fmt.Errorf("%w: cookie jar: %w", errMint, err)
+	}
+	var cookies []*http.Cookie
+	for part := range strings.SplitSeq(m.session, ";") {
+		if name, value, ok := strings.Cut(strings.TrimSpace(part), "="); ok {
+			cookies = append(cookies, &http.Cookie{
+				Name: name, Value: value, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
+			})
+		}
+	}
+	jar.SetCookies(&url.URL{Scheme: "https", Host: m.room.Portal, Path: "/"}, cookies)
+	m.client.Jar = jar
+	return m.page(ctx)
+}
+
 // turnedAway says whether a status turns the session away: a redirect to the
 // sign-in page or a 4xx that does not only ask to wait.
 func turnedAway(status int) bool {
@@ -106,10 +131,10 @@ func turnedAway(status int) bool {
 
 // page loads the conference page, with the engine's own rule for a portal
 // address that stops part of the way.
-func (m *minter) page(ctx context.Context, cookie string) (authBitrix24.GuestPage, int, error) {
+func (m *minter) page(ctx context.Context) (authBitrix24.GuestPage, int, error) {
 	status, body, err := authBitrix24.LoadPage(ctx, &m.client, m.stall,
 		func(ctx context.Context) (*http.Request, error) {
-			return m.request(ctx, http.MethodGet, "/video/"+m.room.Alias, "", cookie, "")
+			return m.request(ctx, http.MethodGet, "/video/"+m.room.Alias, "", "")
 		})
 	if err != nil {
 		return authBitrix24.GuestPage{}, 0, fmt.Errorf("%w: %w", errMint, err)
@@ -118,15 +143,12 @@ func (m *minter) page(ctx context.Context, cookie string) (authBitrix24.GuestPag
 }
 
 // request builds one request as the browser on the portal's page would.
-func (m *minter) request(ctx context.Context, method, pathQuery, form, cookie, csrf string) (*http.Request, error) {
+func (m *minter) request(ctx context.Context, method, pathQuery, form, csrf string) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, method, m.room.Origin()+pathQuery, strings.NewReader(form))
 	if err != nil {
 		return nil, fmt.Errorf("%w: build request: %w", errMint, err)
 	}
 	authBitrix24.BrowserHeaders(req.Header, m.room.Origin(), form != "")
-	if cookie != "" {
-		req.Header.Set("Cookie", cookie)
-	}
 	if csrf != "" {
 		req.Header.Set("X-Bitrix-Csrf-Token", csrf)
 	}
@@ -136,7 +158,7 @@ func (m *minter) request(ctx context.Context, method, pathQuery, form, cookie, c
 // post sends one form with the session. The URL, which holds the session id,
 // is taken out of a transport error.
 func (m *minter) post(ctx context.Context, pathQuery, form, csrf string) (int, []byte, error) {
-	req, err := m.request(ctx, http.MethodPost, pathQuery, form, m.session, csrf)
+	req, err := m.request(ctx, http.MethodPost, pathQuery, form, csrf)
 	if err != nil {
 		return 0, nil, err
 	}

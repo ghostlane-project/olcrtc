@@ -122,8 +122,7 @@ const (
 
 // localProviders is the providers a default run walks, in order
 // (-olcrtc.gate-providers). It is every provider the local target carries
-// but five, whose cells can only fail today, and Bitrix24, which needs a
-// signed-in portal session and is walked only when named. WB Stream closed its beta to
+// but five, whose cells can only fail today. WB Stream closed its beta to
 // its own staff on 2026-10-10 and answers every join of ours 401. Telemost's
 // relay has cut every published track to a trickle since about 2026-10-01
 // (#58), and the platform stopped handing out its lines on 2026-10-18. The
@@ -136,7 +135,9 @@ const (
 //
 // ai-generated: Telemost, MAX, SaluteJazz and VK Calls left out of the default walk.
 func localProviders() []string {
-	return []string{providerJitsi, providerMTSLink, providerDion, providerKtalk}
+	return []string{
+		providerJitsi, providerMTSLink, providerDion, providerKtalk, providerVkTeams, providerBitrix24,
+	}
 }
 
 // transportsOf is which transports a provider carries (amendment A1, the

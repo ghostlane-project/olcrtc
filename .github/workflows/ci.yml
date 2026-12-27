@@ -247,10 +247,11 @@ jobs:
     # (amendment A7). GATE_TELEMOST_ROOMS (a pool of room ids or URLs,
     # comma-separated) and GATE_MTSLINK_ROOMS (a pool of event join links) and GATE_DION_ROOMS (a
     # pool of DION join links) and GATE_KTALK_ROOMS (a pool of Kontur Talk room
-    # links) are required; GATE_JITSI_HOSTS is optional, empty means the instance list.
-    # GATE_BITRIX24_ROOMS (a pool of Bitrix24 guest links) and GATE_BITRIX24_SESSION
-    # (a signed-in portal session, a Cookie header's value) are read only when
-    # bitrix24 is named, which it is not in the matrix.
+    # links) and GATE_VKTEAMS_ROOMS (a pool of VK Teams join links) and
+    # GATE_BITRIX24_ROOMS (a pool of Bitrix24 guest links) with
+    # GATE_BITRIX24_SESSION (a signed-in portal session, a Cookie header's
+    # value) are required; GATE_JITSI_HOSTS is optional, empty means the
+    # instance list.
     # Jitsi rooms (and SaluteJazz ones, when named) are made fresh per pair and need no secret.
     # GATE_WBSTREAM_ROOMS and GATE_WBSTREAM_TOKEN are read only when wbstream
     # is named: the service closed its beta to its own staff on 2026-10-10
@@ -280,8 +281,10 @@ jobs:
         #
         # Kontur Talk is in it: its guests join a stock Jitsi through the
         # space's guest-session API, and its cli leg also runs S8, a client
-        # forced onto the TURN-over-443 relay path.
-        provider: [jitsi, mtslink, dion, ktalk]
+        # forced onto the TURN-over-443 relay path. VK Teams and Bitrix24
+        # joined it on 2026-12-27; Bitrix24's cli leg also runs S9 (the host
+        # leaves and returns) and S10 (ten guests).
+        provider: [jitsi, mtslink, dion, ktalk, vkteams, bitrix24]
     # ai-generated: the `needs` list beyond gate-plan. The gate holds live
     # rooms, so a branch whose unit tests or lint already failed must not
     # take that slot: it cannot merge anyway. Waiting costs the two or three
@@ -328,6 +331,7 @@ jobs:
           GATE_MTSLINK_ROOMS: ${{ secrets.GATE_MTSLINK_ROOMS }}
           GATE_DION_ROOMS: ${{ secrets.GATE_DION_ROOMS }}
           GATE_KTALK_ROOMS: ${{ secrets.GATE_KTALK_ROOMS }}
+          GATE_VKTEAMS_ROOMS: ${{ secrets.GATE_VKTEAMS_ROOMS }}
           GATE_MAX_ROOMS: ${{ secrets.GATE_MAX_ROOMS }}
           GATE_MAX_KEYS: ${{ secrets.GATE_MAX_KEYS }}
           GATE_BITRIX24_ROOMS: ${{ secrets.GATE_BITRIX24_ROOMS }}
@@ -355,12 +359,13 @@ jobs:
             mask "${path##*/}"
             owner="${path%/*}"; mask "${owner##*/}"
           done < <(entries "$GATE_MTSLINK_ROOMS")
-          # A DION entry is a join link, a bare slug or dion://<slug>: the
-          # entry and its slug, the last path segment, each on its own too.
+          # A DION entry is a join link, a bare slug or dion://<slug>, a VK
+          # Teams entry a join link that ends in the room's hash: the entry and
+          # its last path segment, each on its own too.
           while IFS= read -r e; do
             mask "$e"
             mask "$(sed -E 's|^[A-Za-z]+://||; s|[?#].*||; s|/+$||; s|.*/||' <<<"$e")"
-          done < <(entries "$GATE_DION_ROOMS")
+          done < <(entries "$GATE_DION_ROOMS"; entries "$GATE_VKTEAMS_ROOMS")
           # A Kontur Talk entry is https://<space>.ktalk.ru/<room>: the entry as
           # given, and its host, the host's first label (the space) and its
           # room (the last path segment), each as given and lower-cased: a
@@ -427,6 +432,9 @@ jobs:
           require GATE_MTSLINK_ROOMS "a comma-separated pool of MTS Link event join links (https://my.mts-link.ru/j/<owner>/<event>) of endless meetings"
           require GATE_DION_ROOMS "a comma-separated pool of DION join links (https://dion.vc/event/<slug>)"
           require GATE_KTALK_ROOMS "a comma-separated pool of Kontur Talk room links (https://<space>.ktalk.ru/<room>) whose rooms let guests in"
+          require GATE_VKTEAMS_ROOMS "a comma-separated pool of VK Teams join links (https://calls.myteam.mail.ru/join/<hash>)"
+          require GATE_BITRIX24_ROOMS "a comma-separated pool of Bitrix24 conference links (https://<portal>/video/<alias>)"
+          require GATE_BITRIX24_SESSION "the Cookie header of the gate portal's signed-in session"
           require GATE_MAX_ROOMS "a comma-separated pool of max join links (https://max.ru/joincall/<hash>)"
           require GATE_MAX_KEYS "two comma-separated max calls session keys, the server's first (OLCRTC_GATE_MAX_KEYS)"
 
@@ -451,6 +459,7 @@ jobs:
           OLCRTC_GATE_MTSLINK_ROOMS: ${{ secrets.GATE_MTSLINK_ROOMS }}
           OLCRTC_GATE_DION_ROOMS: ${{ secrets.GATE_DION_ROOMS }}
           OLCRTC_GATE_KTALK_ROOMS: ${{ secrets.GATE_KTALK_ROOMS }}
+          OLCRTC_GATE_VKTEAMS_ROOMS: ${{ secrets.GATE_VKTEAMS_ROOMS }}
           OLCRTC_GATE_MAX_ROOMS: ${{ secrets.GATE_MAX_ROOMS }}
           OLCRTC_GATE_MAX_KEYS: ${{ secrets.GATE_MAX_KEYS }}
           OLCRTC_GATE_BITRIX24_ROOMS: ${{ secrets.GATE_BITRIX24_ROOMS }}
@@ -476,6 +485,7 @@ jobs:
           OLCRTC_GATE_MTSLINK_ROOMS: ${{ secrets.GATE_MTSLINK_ROOMS }}
           OLCRTC_GATE_DION_ROOMS: ${{ secrets.GATE_DION_ROOMS }}
           OLCRTC_GATE_KTALK_ROOMS: ${{ secrets.GATE_KTALK_ROOMS }}
+          OLCRTC_GATE_VKTEAMS_ROOMS: ${{ secrets.GATE_VKTEAMS_ROOMS }}
           OLCRTC_GATE_MAX_ROOMS: ${{ secrets.GATE_MAX_ROOMS }}
           OLCRTC_GATE_MAX_KEYS: ${{ secrets.GATE_MAX_KEYS }}
           OLCRTC_GATE_BITRIX24_ROOMS: ${{ secrets.GATE_BITRIX24_ROOMS }}
@@ -502,6 +512,7 @@ jobs:
           OLCRTC_GATE_MTSLINK_ROOMS: ${{ secrets.GATE_MTSLINK_ROOMS }}
           OLCRTC_GATE_DION_ROOMS: ${{ secrets.GATE_DION_ROOMS }}
           OLCRTC_GATE_KTALK_ROOMS: ${{ secrets.GATE_KTALK_ROOMS }}
+          OLCRTC_GATE_VKTEAMS_ROOMS: ${{ secrets.GATE_VKTEAMS_ROOMS }}
           OLCRTC_GATE_MAX_ROOMS: ${{ secrets.GATE_MAX_ROOMS }}
           OLCRTC_GATE_MAX_KEYS: ${{ secrets.GATE_MAX_KEYS }}
           OLCRTC_GATE_BITRIX24_ROOMS: ${{ secrets.GATE_BITRIX24_ROOMS }}
