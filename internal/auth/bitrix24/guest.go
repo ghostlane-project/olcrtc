@@ -45,6 +45,7 @@ var (
 	chatRE       = regexp.MustCompile(`chatId:\s*'([^']+)'`)
 	aliasFieldRE = regexp.MustCompile(`alias:\s*'([^']+)'`)
 	sessRE       = regexp.MustCompile(`bitrix_sessid["']?\s*[:=]\s*["']([a-f0-9]{8,})`)
+	refusalRE    = regexp.MustCompile(`^[A-Za-z][A-Za-z_]{0,39}$|^\d{1,3}$`)
 )
 
 // GuestPage is what the guest's conference page says. A field not found is
@@ -360,12 +361,14 @@ type joinAnswer struct {
 		} `json:"call"`
 		CallToken string `json:"callToken"` //nolint:tagliatelle // the service's own field names
 	} `json:"data"`
-	Errors []struct {
-		Code       any `json:"code"`
-		CustomData struct {
-			CSRF string `json:"csrf"`
-		} `json:"customData"` //nolint:tagliatelle // the service's own field names
-	} `json:"errors"`
+	Errors []joinError `json:"errors"`
+}
+
+// joinError is one reason of a refusal. The portal is PHP: customData with
+// nothing in it comes as an empty list, not as an object, so it is kept raw.
+type joinError struct {
+	Code       any             `json:"code"`
+	CustomData json.RawMessage `json:"customData"` //nolint:tagliatelle // the service's own field names
 }
 
 // renewedCSRF is the token a CSRF refusal hands out, or "".
@@ -373,7 +376,25 @@ func (a joinAnswer) renewedCSRF() string {
 	if len(a.Errors) == 0 || a.Errors[0].Code != csrfRefused {
 		return ""
 	}
-	return a.Errors[0].CustomData.CSRF
+	var data struct {
+		CSRF string `json:"csrf"`
+	}
+	if json.Unmarshal(a.Errors[0].CustomData, &data) != nil {
+		return ""
+	}
+	return data.CSRF
+}
+
+// refusal is the portal's word for its refusal. A code is a short name or a
+// number, such as invalid_csrf; anything else is not repeated.
+func (a joinAnswer) refusal() string {
+	if len(a.Errors) == 0 {
+		return "refused"
+	}
+	if code := fmt.Sprint(a.Errors[0].Code); refusalRE.MatchString(code) {
+		return "refused: " + code
+	}
+	return "refused: an unknown code"
 }
 
 // tryJoinCall asks for the running call, once more if the portal renews the
@@ -396,7 +417,7 @@ func (f *flight) tryJoinCall(ctx context.Context, client *http.Client, page *Gue
 	case status != http.StatusOK:
 		return guestCall{}, badStatus(ErrUnreachable, stepJoin, status)
 	case answer.Status != "success":
-		return guestCall{}, fmt.Errorf("%w: %s: refused", ErrUnreachable, stepJoin)
+		return guestCall{}, fmt.Errorf("%w: %s: %s", ErrUnreachable, stepJoin, answer.refusal())
 	case answer.Data.Success != nil && !*answer.Data.Success:
 		return guestCall{}, fmt.Errorf("%w: %s: no call to join", ErrNoHost, stepJoin)
 	case answer.Data.Call.UUID == "" || answer.Data.CallToken == "":

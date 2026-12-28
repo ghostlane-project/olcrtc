@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -126,6 +127,29 @@ func TestAStepThatFailsOnAKeptPageReadsThePageAgain(t *testing.T) {
 	_, err := issue(t, p, fakeRoomID)
 	checkClass(t, err, "conference gone")
 	counts(t, f, 3, 4, 2, 2)
+}
+
+func TestARefusedJoinNamesThePortalsCode(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, errors, want string }{
+		{"empty custom data is a list", `{"code":"call_not_found","message":"no","customData":[]}`, "refused: call_not_found"},
+		{"no custom data", `{"code":"ACCESS_DENIED"}`, "refused: ACCESS_DENIED"},
+		{"a number", `{"code":0,"customData":null}`, "refused: 0"},
+		{"a csrf refusal without a token", `{"code":"invalid_csrf","customData":[]}`, "refused: invalid_csrf"},
+		{"a code that is a text", `{"code":"no call in chat86420 of acme","customData":[]}`, "refused: an unknown code"},
+		{"no reason", ``, "refused"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			body := `{"status":"error","data":null,"errors":[` + row.errors + `]}`
+			f := newFake(t, map[string]fakeAnswer{stepCall: {body: body}})
+			_, err := issue(t, f.provider(), fakeRoomID)
+			checkClass(t, err, "unreachable")
+			if err == nil || !strings.HasSuffix(err.Error(), stepJoin+": "+row.want) {
+				t.Fatalf("error %v, want it to end in %q", err, row.want)
+			}
+		})
+	}
 }
 
 func TestAGuestWaitsForItsHost(t *testing.T) {
