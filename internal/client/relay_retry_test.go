@@ -327,11 +327,19 @@ func TestAHelloRetriedOnTheSameIdentityIsAnsweredByANewSession(t *testing.T) {
 		return attempt1 != nil && attempt1 != dead
 	})
 	var retry *muxconn.Conn
-	waitFor(t, 3*relayRetryWait, "the retry inside the round", func() bool {
-		retry = c.clientConn()
-		return retry != nil && retry != attempt1
-	})
+	// The backlog is counted before each look at the conn, and the count of
+	// the last look that found no retry is kept: the retry may have sent its
+	// hello by the time it is seen.
 	queued := toServer.queued()
+	waitFor(t, 3*relayRetryWait, "the retry inside the round", func() bool {
+		n := toServer.queued()
+		retry = c.clientConn()
+		if retry == nil || retry == attempt1 {
+			queued = n
+			return false
+		}
+		return true
+	})
 	waitFor(t, relayRetryWait/2, "the retry's hello to be sent", func() bool { return toServer.queued() > queued })
 	time.Sleep(relayRetryWait / 5) // the hello's own frames, when they leave apart
 	toServer.hold(false)

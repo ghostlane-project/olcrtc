@@ -250,9 +250,9 @@ jobs:
     # links) and GATE_VKTEAMS_ROOMS (a pool of VK Teams join links) and
     # GATE_BITRIX24_ROOMS (a pool of Bitrix24 guest links) with
     # GATE_BITRIX24_SESSION (a signed-in portal session, a Cookie header's
-    # value) are required; GATE_JITSI_HOSTS is optional, empty means the
-    # instance list.
-    # Jitsi rooms (and SaluteJazz ones, when named) are made fresh per pair and need no secret.
+    # value) are required.
+    # Jitsi rooms (and SaluteJazz ones, when named) are made fresh per pair and need no secret:
+    # the jitsi leg starts a Jitsi Meet of its own inside the job (.github/scripts/gate-jitsi.sh).
     # GATE_WBSTREAM_ROOMS and GATE_WBSTREAM_TOKEN are read only when wbstream
     # is named: the service closed its beta to its own staff on 2026-10-10
     # and is out of the default walk (internal/gate localProviders).
@@ -326,7 +326,6 @@ jobs:
           GATE_TELEMOST_ROOMS: ${{ secrets.GATE_TELEMOST_ROOMS }}
           GATE_WBSTREAM_ROOMS: ${{ secrets.GATE_WBSTREAM_ROOMS }}
           GATE_WBSTREAM_TOKEN: ${{ secrets.GATE_WBSTREAM_TOKEN }}
-          GATE_JITSI_HOSTS: ${{ secrets.GATE_JITSI_HOSTS }}
           GATE_VKCALLS_ROOMS: ${{ secrets.GATE_VKCALLS_ROOMS }}
           GATE_MTSLINK_ROOMS: ${{ secrets.GATE_MTSLINK_ROOMS }}
           GATE_DION_ROOMS: ${{ secrets.GATE_DION_ROOMS }}
@@ -382,14 +381,6 @@ jobs:
               if [ "${#v}" -ge 3 ]; then mask "$v"; fi
             done
           done < <(entries "$GATE_KTALK_ROOMS")
-          # A Jitsi host as given, and bare, as room URLs and errors carry it.
-          while IFS= read -r e; do
-            mask "$e"
-            host="$(sed -E 's|^[A-Za-z]+://||; s|[/?#].*||; s|:[0-9]*$||' <<<"$e")"
-            mask "$host"
-            # And its addresses: an ICE trace names the bridge by them.
-            while IFS= read -r a; do mask "$a"; done < <(getent ahosts "$host" | awk '{print $1}' | sort -u)
-          done < <(entries "$GATE_JITSI_HOSTS")
           while IFS= read -r e; do mask "$e"; done < <(entries "$GATE_WBSTREAM_TOKEN")
           # A max entry is a join link whose last segment is the room's hash;
           # the keys are two calls sessions.
@@ -451,12 +442,17 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
 
+      # The leg's own server, gone with the job. Its host reaches the gate as
+      # OLCRTC_GATE_JITSI_HOSTS, through $GITHUB_ENV.
+      - name: Start a Jitsi Meet for this leg
+        if: matrix.provider == 'jitsi'
+        run: .github/scripts/gate-jitsi.sh up
+
       - name: Run the gate, cli flavour (default build)
         env:
           OLCRTC_GATE_TELEMOST_ROOMS: ${{ secrets.GATE_TELEMOST_ROOMS }}
           OLCRTC_GATE_WBSTREAM_ROOMS: ${{ secrets.GATE_WBSTREAM_ROOMS }}
           OLCRTC_GATE_WBSTREAM_TOKEN: ${{ secrets.GATE_WBSTREAM_TOKEN }}
-          OLCRTC_GATE_JITSI_HOSTS: ${{ secrets.GATE_JITSI_HOSTS }}
           OLCRTC_GATE_VKCALLS_ROOMS: ${{ secrets.GATE_VKCALLS_ROOMS }}
           OLCRTC_GATE_MTSLINK_ROOMS: ${{ secrets.GATE_MTSLINK_ROOMS }}
           OLCRTC_GATE_DION_ROOMS: ${{ secrets.GATE_DION_ROOMS }}
@@ -483,7 +479,6 @@ jobs:
           OLCRTC_GATE_TELEMOST_ROOMS: ${{ secrets.GATE_TELEMOST_ROOMS }}
           OLCRTC_GATE_WBSTREAM_ROOMS: ${{ secrets.GATE_WBSTREAM_ROOMS }}
           OLCRTC_GATE_WBSTREAM_TOKEN: ${{ secrets.GATE_WBSTREAM_TOKEN }}
-          OLCRTC_GATE_JITSI_HOSTS: ${{ secrets.GATE_JITSI_HOSTS }}
           OLCRTC_GATE_VKCALLS_ROOMS: ${{ secrets.GATE_VKCALLS_ROOMS }}
           OLCRTC_GATE_MTSLINK_ROOMS: ${{ secrets.GATE_MTSLINK_ROOMS }}
           OLCRTC_GATE_DION_ROOMS: ${{ secrets.GATE_DION_ROOMS }}
@@ -511,7 +506,6 @@ jobs:
           OLCRTC_GATE_TELEMOST_ROOMS: ${{ secrets.GATE_TELEMOST_ROOMS }}
           OLCRTC_GATE_WBSTREAM_ROOMS: ${{ secrets.GATE_WBSTREAM_ROOMS }}
           OLCRTC_GATE_WBSTREAM_TOKEN: ${{ secrets.GATE_WBSTREAM_TOKEN }}
-          OLCRTC_GATE_JITSI_HOSTS: ${{ secrets.GATE_JITSI_HOSTS }}
           OLCRTC_GATE_VKCALLS_ROOMS: ${{ secrets.GATE_VKCALLS_ROOMS }}
           OLCRTC_GATE_MTSLINK_ROOMS: ${{ secrets.GATE_MTSLINK_ROOMS }}
           OLCRTC_GATE_DION_ROOMS: ${{ secrets.GATE_DION_ROOMS }}
@@ -527,6 +521,10 @@ jobs:
             -olcrtc.gate -olcrtc.gate-target=local -olcrtc.gate-dir=gate-artifacts/cli-dtls \
             -olcrtc.gate-providers=${{ matrix.provider }} \
             -olcrtc.gate-dtls-profile=chrome-linux-138-compat-v1
+
+      - name: What the leg's Jitsi said
+        if: ${{ failure() && matrix.provider == 'jitsi' }}
+        run: .github/scripts/gate-jitsi.sh logs 150
 
       - name: Summary
         if: ${{ always() && steps.go.outcome == 'success' }}
