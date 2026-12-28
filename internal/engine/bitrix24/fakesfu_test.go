@@ -69,6 +69,9 @@ type fakeSFU struct {
 	// channelsAfter is how long after the subscriber is connected its two
 	// channels are made; zero makes them with the offer.
 	channelsAfter time.Duration
+	// closing turns new connections away; serving is the ones being served.
+	closing bool
+	serving sync.WaitGroup
 }
 
 type fakeConn struct {
@@ -96,13 +99,43 @@ func newFakeSFU(t *testing.T) *fakeSFU {
 	return f
 }
 
+// shutdown ends every connection and waits for the last one to be served: the
+// test server does not wait for a websocket, and one still being answered
+// would run on in the next test.
 func (f *fakeSFU) shutdown() {
+	f.mu.Lock()
+	f.closing = true
+	f.mu.Unlock()
+	f.closeAll()
+	f.serving.Wait()
+	// Peer connections made while the connections were being closed.
+	f.closeAll()
+}
+
+func (f *fakeSFU) closeAll() {
 	f.mu.Lock()
 	conns := slices.Clone(f.conns)
 	f.mu.Unlock()
 	for _, c := range conns {
 		c.close()
 	}
+}
+
+// begin counts one connection in, unless the fake is shutting down.
+func (f *fakeSFU) begin() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.closing {
+		return false
+	}
+	f.serving.Add(1)
+	return true
+}
+
+func (f *fakeSFU) isClosing() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.closing
 }
 
 func (f *fakeSFU) refuseUpgrades(n int) {
@@ -183,6 +216,11 @@ func (f *fakeSFU) admit(ws *websocket.Conn, data string) (*fakeConn, *fakeConn, 
 }
 
 func (f *fakeSFU) serve(w http.ResponseWriter, r *http.Request) {
+	if !f.begin() {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	defer f.serving.Done()
 	f.mu.Lock()
 	f.upgrades++
 	refuse := f.notFound > 0
@@ -200,6 +238,10 @@ func (f *fakeSFU) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, old, others := f.admit(ws, r.URL.Query().Get("roomData"))
+	if f.isClosing() {
+		c.close()
+		return
+	}
 	if old != nil {
 		old.send(map[string]any{"leave": map[string]any{
 			"reason": "SIGNALING_SESSION_REPLACED", "canReconnect": false}})
