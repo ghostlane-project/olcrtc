@@ -91,6 +91,26 @@ func TestAPageThatAlwaysStallsIsGivenUp(t *testing.T) {
 	counts(t, f, pageTries, 0, 0, 0)
 }
 
+func TestAPageThatBreaksOffIsAskedAgain(t *testing.T) {
+	t.Parallel()
+	f := newFake(t, nil)
+	cut := pageAnswer()
+	cut.cut = true
+	f.queue(stepGet, cut, cut, pageAnswer())
+	mustIssue(t, h2(t, f))
+	counts(t, f, 3, 1, 1, 1)
+}
+
+func TestAPageThatAlwaysBreaksOffIsGivenUp(t *testing.T) {
+	t.Parallel()
+	cut := pageAnswer()
+	cut.cut = true
+	f := newFake(t, map[string]fakeAnswer{stepGet: cut})
+	_, err := issue(t, f.provider(), fakeRoomID)
+	checkClass(t, err, "unreachable")
+	counts(t, f, pageTries, 0, 0, 0)
+}
+
 func TestASlowPageThatKeepsComingIsNotAStall(t *testing.T) {
 	t.Parallel()
 	slow := pageAnswer()
