@@ -90,6 +90,29 @@ func (p *Provider) recall(key guestKey) guestMemory {
 	return p.guests[key]
 }
 
+// slotKey is the place in the guest file of the tunnel key, "" for none: each
+// link of the process gets the next one of its room.
+func (p *Provider) slotKey(key guestKey) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	slot, ok := p.slots[key]
+	if !ok {
+		for other := range p.slots {
+			if other.room == key.room {
+				slot++
+			}
+		}
+		if slot >= guestSlots {
+			return ""
+		}
+		if p.slots == nil {
+			p.slots = make(map[guestKey]int)
+		}
+		p.slots[key] = slot
+	}
+	return guestStoreKey(key.room, slot)
+}
+
 func (p *Provider) remember(key guestKey, change func(*guestMemory)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -278,8 +301,24 @@ func registerForm(page GuestPage, hash, name string) string {
 		"alias", page.Alias, "user_hash", hash, "name", name)
 }
 
+// register makes the guest, or brings back the one its hash names. A hash out
+// of the guest file that is refused is forgotten, and the guest made anew.
 func (f *flight) register(ctx context.Context, client *http.Client, page GuestPage) (string, error) {
-	hash := f.p.recall(f.key()).hash
+	if hash := f.p.recall(f.key()).hash; hash != "" {
+		return f.registerAs(ctx, client, page, hash)
+	}
+	slot := f.p.slotKey(f.key())
+	if hash := f.p.store.get(slot, f.p.clock()); hash != "" {
+		token, err := f.registerAs(ctx, client, page, hash)
+		if err == nil || !f.guestRefused {
+			return token, err
+		}
+		f.p.store.put(slot, "", f.p.clock())
+	}
+	return f.registerAs(ctx, client, page, "")
+}
+
+func (f *flight) registerAs(ctx context.Context, client *http.Client, page GuestPage, hash string) (string, error) {
 	f.hide(hash)
 	req, err := f.request(ctx, http.MethodPost, registerPath, registerForm(page, hash, guestName(f.cfg.Name)))
 	if err != nil {
@@ -289,6 +328,7 @@ func (f *flight) register(ctx context.Context, client *http.Client, page GuestPa
 	if err != nil {
 		return "", err
 	}
+	f.guestRefused = got.status >= http.StatusBadRequest && got.status < http.StatusInternalServerError
 	if got.status != http.StatusOK {
 		return "", badStatus(ErrUnreachable, stepRegister, got.status)
 	}
@@ -301,6 +341,7 @@ func (f *flight) register(ctx context.Context, client *http.Client, page GuestPa
 		return "", fmt.Errorf("%w: %s: decode: %w", ErrUnreachable, stepRegister, err)
 	}
 	if answer.Result.UserToken == "" {
+		f.guestRefused = true
 		return "", fmt.Errorf("%w: %s: %w", ErrUnreachable, stepRegister, errBadAnswer)
 	}
 	f.hide(answer.Result.UserToken)
@@ -316,6 +357,7 @@ func (f *flight) keepHash(cookies []*http.Cookie) {
 		if c.Name == hashCookie && c.Value != "" {
 			f.hide(c.Value)
 			f.p.remember(f.key(), func(m *guestMemory) { m.hash = c.Value })
+			f.p.store.put(f.p.slotKey(f.key()), c.Value, f.p.clock())
 		}
 	}
 }

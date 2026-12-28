@@ -19,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	authBitrix24 "github.com/openlibrecommunity/olcrtc/internal/auth/bitrix24"
 )
 
 // ai-generated: the whole file (the local target: cmd/olcrtc built once with
@@ -219,6 +221,9 @@ type LocalOptions struct {
 	// Bitrix24Session is a signed-in portal session, a Cookie header's value,
 	// that each server's host pair is minted with.
 	Bitrix24Session string
+	// Bitrix24Guests is the guests of the portal the clients come back as; see
+	// guestEnv.
+	Bitrix24Guests []string
 	// WBStreamToken is the WB account token the server joins with; the
 	// client stays a guest, as the app is. From EnvWBStreamToken.
 	WBStreamToken string
@@ -262,6 +267,9 @@ type LocalTarget struct {
 
 	buildMu sync.Mutex
 	binary  string
+
+	guestMu    sync.Mutex
+	guestNames []string // the child clients that have a guest, in its order
 }
 
 // NewLocalTarget checks the plan and prepares the target; the server is
@@ -406,6 +414,10 @@ func (t *LocalTarget) Open(ctx context.Context, p Pair, dir string, opt OpenOpti
 	// ai-generated: a Bitrix24 server is handed a pair minted before it
 	// starts, in a directory of the run that stop removes.
 	if p.Provider == providerBitrix24 {
+		err = t.ownGuestFile(ep)
+		if err != nil {
+			return Endpoint{}, nil, err
+		}
 		if ep.PairFile, err = t.pairFile(ctx, ep.Room); err != nil {
 			return Endpoint{}, nil, err
 		}
@@ -634,6 +646,7 @@ func (t *LocalTarget) secrets(ep Endpoint) []string {
 	out := append(ep.Secrets(), t.opts.WBStreamToken)
 	out = append(out, t.opts.MaxKeys...)
 	out = append(out, sessionSecrets(t.opts.Bitrix24Session)...)
+	out = append(out, t.opts.Bitrix24Guests...)
 	out = append(out, t.mintedTokens()...)
 	if len(jitsiHostList(t.opts.JitsiHosts)) > 0 {
 		out = append(out, hostForms(t.jitsiHosts)...) // ai-generated: bare and lowercased too
@@ -683,10 +696,14 @@ func (t *LocalTarget) startChildClient(
 	if err != nil {
 		return nil, "", err
 	}
-	env := childEnv(os.Environ())
-	if relay {
-		env = childEnv(os.Environ(), iceRelayEnv+"=turns443")
+	env, err := t.guestEnv(ep, name)
+	if err != nil {
+		return nil, "", err
 	}
+	if relay {
+		env = append(env, iceRelayEnv+"=turns443")
+	}
+	env = childEnv(os.Environ(), env...)
 	child, err := startChild(ctx, binary, t.opts.WorkDir, name+"-", RenderClientConfig(ep, port), env)
 	if err != nil {
 		return nil, "", err
@@ -764,7 +781,7 @@ func RenderClientConfig(ep Endpoint, socksPort int) string {
 func childEnv(base []string, extra ...string) []string {
 	out := make([]string, 0, len(base)+len(extra))
 	for _, e := range base {
-		if !strings.HasPrefix(e, iceRelayEnv+"=") {
+		if !strings.HasPrefix(e, iceRelayEnv+"=") && !strings.HasPrefix(e, authBitrix24.GuestFileEnv+"=") {
 			out = append(out, e)
 		}
 	}

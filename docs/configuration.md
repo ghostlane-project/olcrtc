@@ -225,6 +225,8 @@ How long a pair works:
 
 The pair lets its holder host your conference: treat it as a password.
 
+A client keeps its guest between starts when the environment variable `OLCRTC_BITRIX24_GUEST_FILE` names a file it may write (mode 0600, no room is named in it). Set it for a client that starts often: the conference's list of people holds every guest that ever joined, and the portal refuses a new one with `user_limit_reached` when the list is full, whoever is in the call. A full conference stays full: make a new one and give its link out.
+
 ### Client
 
 ```yaml

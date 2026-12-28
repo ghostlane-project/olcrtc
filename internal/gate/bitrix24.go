@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -23,6 +25,12 @@ import (
 const (
 	// envBitrix24Session is the session the pairs are minted with.
 	envBitrix24Session = "OLCRTC_GATE_BITRIX24_SESSION"
+	// envBitrix24Guests is the guests the clients come back as.
+	envBitrix24Guests = "OLCRTC_GATE_BITRIX24_GUESTS"
+	// ownGuests is how many of them the gate's own process has, a guest for
+	// each client it starts in turn. The rest are the child clients', a guest
+	// for each name.
+	ownGuests = 4
 	// minSessionValue is the shortest cookie value withheld on its own: a
 	// shorter one is a flag or a language code and would blot ordinary text.
 	minSessionValue = 8
@@ -261,6 +269,53 @@ func sessionSecrets(session string) []string {
 		}
 	}
 	return out
+}
+
+// guestEnv is the setting that brings the client called name back as its guest
+// of the pool in this room, none for a pool that has no guest left for it. A
+// conference counts every guest that ever joined and then takes no new one, so
+// a run that registered its clients anew would use the room up. The name "" is
+// the gate's own process.
+func (t *LocalTarget) guestEnv(ep Endpoint, name string) ([]string, error) {
+	if ep.Provider != providerBitrix24 || len(t.opts.Bitrix24Guests) == 0 {
+		return nil, nil
+	}
+	pool := t.opts.Bitrix24Guests[:min(ownGuests, len(t.opts.Bitrix24Guests))]
+	if name != "" {
+		t.guestMu.Lock()
+		if !slices.Contains(t.guestNames, name) {
+			t.guestNames = append(t.guestNames, name)
+		}
+		at := ownGuests + slices.Index(t.guestNames, name)
+		t.guestMu.Unlock()
+		if at >= len(t.opts.Bitrix24Guests) {
+			return nil, nil
+		}
+		pool = t.opts.Bitrix24Guests[at : at+1]
+	}
+	room, err := authBitrix24.ParseRoom(ep.Room)
+	if err != nil {
+		return nil, fmt.Errorf("bitrix24: %w", err)
+	}
+	path := filepath.Join(t.opts.WorkDir, "guests-"+cmp.Or(name, "own")+".json")
+	if err := authBitrix24.SeedGuests(path, room, pool); err != nil {
+		return nil, fmt.Errorf("bitrix24 guests: %w", err)
+	}
+	return []string{authBitrix24.GuestFileEnv + "=" + path}, nil
+}
+
+// ownGuestFile gives the guests of the gate's own process to the clients it
+// starts itself. No child inherits the setting, see childEnv.
+func (t *LocalTarget) ownGuestFile(ep Endpoint) error {
+	env, err := t.guestEnv(ep, "")
+	if err != nil || len(env) == 0 {
+		return err
+	}
+	_, path, _ := strings.Cut(env[0], "=")
+	if err := os.Setenv(authBitrix24.GuestFileEnv, path); err != nil {
+		return fmt.Errorf("bitrix24 guests: %w", err)
+	}
+	return nil
 }
 
 // mintInto mints a pair for the room link into path, and keeps its tokens

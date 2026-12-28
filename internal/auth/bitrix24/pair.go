@@ -19,6 +19,8 @@ import (
 )
 
 const (
+	windowsOS = "windows" // whose files have no such mode bits
+
 	// PairKeyEnv holds the key the pair source asks with.
 	PairKeyEnv = "OLCRTC_BITRIX24_PAIR_KEY"
 	// PairKeyHeader carries it.
@@ -214,7 +216,7 @@ func readPairFile(path string) (Pair, error) {
 		return Pair{}, refused(err)
 	}
 	// Windows has no such bits to speak of.
-	if runtime.GOOS != "windows" && info.Mode().Perm()&sharedModeBits != 0 {
+	if runtime.GOOS != windowsOS && info.Mode().Perm()&sharedModeBits != 0 {
 		return Pair{}, refused(errPairFileMode)
 	}
 	var pair Pair
