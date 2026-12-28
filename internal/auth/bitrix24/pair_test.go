@@ -388,7 +388,7 @@ func TestThePairFileIsReadAtEveryJoin(t *testing.T) {
 			t.Errorf("joined with %q, want %q", b.lastUserToken(), token)
 		}
 	}
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS != windowsOS {
 		write(pairBody(fakeUserToken, 0), 0o644)
 		checkClass(t, join(), "pair refused")
 	}

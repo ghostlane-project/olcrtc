@@ -119,7 +119,7 @@ mage --version
 ## Шаг 4: Скачать репозиторий
 
 ```sh
-git clone https://github.com/openlibrecommunity/olcrtc
+git clone https://github.com/ghostlane-project/olcrtc
 cd olcrtc
 ```
 

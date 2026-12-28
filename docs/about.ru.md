@@ -15,7 +15,7 @@
 
 `olcRTC` (OpenLibreCommunity RTC) - зашифрованный TCP-over-WebRTC туннель. Он маскирует трафик под обычное участие в WebRTC/SFU-сервисе: Jitsi Meet, Yandex Telemost, WbStream или Sber SaluteJazz.
 
-Проект: [github.com/openlibrecommunity/olcrtc](https://github.com/openlibrecommunity/olcrtc)  
+Проект: [github.com/ghostlane-project/olcrtc](https://github.com/ghostlane-project/olcrtc), поддерживаемый форк архивного [openlibrecommunity/olcrtc](https://github.com/openlibrecommunity/olcrtc)  
 Лицензия: WTFPL  
 Статус: **Beta**
 

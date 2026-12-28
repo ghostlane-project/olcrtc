@@ -45,6 +45,7 @@ var (
 	chatRE       = regexp.MustCompile(`chatId:\s*'([^']+)'`)
 	aliasFieldRE = regexp.MustCompile(`alias:\s*'([^']+)'`)
 	sessRE       = regexp.MustCompile(`bitrix_sessid["']?\s*[:=]\s*["']([a-f0-9]{8,})`)
+	refusalRE    = regexp.MustCompile(`^[A-Za-z][A-Za-z_]{0,39}$|^\d{1,3}$`)
 )
 
 // GuestPage is what the guest's conference page says. A field not found is
@@ -87,6 +88,29 @@ func (p *Provider) recall(key guestKey) guestMemory {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.guests[key]
+}
+
+// slotKey is the place in the guest file of the tunnel key, "" for none: each
+// link of the process gets the next one of its room.
+func (p *Provider) slotKey(key guestKey) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	slot, ok := p.slots[key]
+	if !ok {
+		for other := range p.slots {
+			if other.room == key.room {
+				slot++
+			}
+		}
+		if slot >= guestSlots {
+			return ""
+		}
+		if p.slots == nil {
+			p.slots = make(map[guestKey]int)
+		}
+		p.slots[key] = slot
+	}
+	return guestStoreKey(key.room, slot)
 }
 
 func (p *Provider) remember(key guestKey, change func(*guestMemory)) {
@@ -277,8 +301,24 @@ func registerForm(page GuestPage, hash, name string) string {
 		"alias", page.Alias, "user_hash", hash, "name", name)
 }
 
+// register makes the guest, or brings back the one its hash names. A hash out
+// of the guest file that is refused is forgotten, and the guest made anew.
 func (f *flight) register(ctx context.Context, client *http.Client, page GuestPage) (string, error) {
-	hash := f.p.recall(f.key()).hash
+	if hash := f.p.recall(f.key()).hash; hash != "" {
+		return f.registerAs(ctx, client, page, hash)
+	}
+	slot := f.p.slotKey(f.key())
+	if hash := f.p.store.get(slot, f.p.clock()); hash != "" {
+		token, err := f.registerAs(ctx, client, page, hash)
+		if err == nil || !f.guestRefused {
+			return token, err
+		}
+		f.p.store.put(slot, "", f.p.clock())
+	}
+	return f.registerAs(ctx, client, page, "")
+}
+
+func (f *flight) registerAs(ctx context.Context, client *http.Client, page GuestPage, hash string) (string, error) {
 	f.hide(hash)
 	req, err := f.request(ctx, http.MethodPost, registerPath, registerForm(page, hash, guestName(f.cfg.Name)))
 	if err != nil {
@@ -288,6 +328,7 @@ func (f *flight) register(ctx context.Context, client *http.Client, page GuestPa
 	if err != nil {
 		return "", err
 	}
+	f.guestRefused = got.status >= http.StatusBadRequest && got.status < http.StatusInternalServerError
 	if got.status != http.StatusOK {
 		return "", badStatus(ErrUnreachable, stepRegister, got.status)
 	}
@@ -300,6 +341,7 @@ func (f *flight) register(ctx context.Context, client *http.Client, page GuestPa
 		return "", fmt.Errorf("%w: %s: decode: %w", ErrUnreachable, stepRegister, err)
 	}
 	if answer.Result.UserToken == "" {
+		f.guestRefused = true
 		return "", fmt.Errorf("%w: %s: %w", ErrUnreachable, stepRegister, errBadAnswer)
 	}
 	f.hide(answer.Result.UserToken)
@@ -315,6 +357,7 @@ func (f *flight) keepHash(cookies []*http.Cookie) {
 		if c.Name == hashCookie && c.Value != "" {
 			f.hide(c.Value)
 			f.p.remember(f.key(), func(m *guestMemory) { m.hash = c.Value })
+			f.p.store.put(f.p.slotKey(f.key()), c.Value, f.p.clock())
 		}
 	}
 }
@@ -360,12 +403,14 @@ type joinAnswer struct {
 		} `json:"call"`
 		CallToken string `json:"callToken"` //nolint:tagliatelle // the service's own field names
 	} `json:"data"`
-	Errors []struct {
-		Code       any `json:"code"`
-		CustomData struct {
-			CSRF string `json:"csrf"`
-		} `json:"customData"` //nolint:tagliatelle // the service's own field names
-	} `json:"errors"`
+	Errors []joinError `json:"errors"`
+}
+
+// joinError is one reason of a refusal. The portal is PHP: customData with
+// nothing in it comes as an empty list, not as an object, so it is kept raw.
+type joinError struct {
+	Code       any             `json:"code"`
+	CustomData json.RawMessage `json:"customData"` //nolint:tagliatelle // the service's own field names
 }
 
 // renewedCSRF is the token a CSRF refusal hands out, or "".
@@ -373,7 +418,25 @@ func (a joinAnswer) renewedCSRF() string {
 	if len(a.Errors) == 0 || a.Errors[0].Code != csrfRefused {
 		return ""
 	}
-	return a.Errors[0].CustomData.CSRF
+	var data struct {
+		CSRF string `json:"csrf"`
+	}
+	if json.Unmarshal(a.Errors[0].CustomData, &data) != nil {
+		return ""
+	}
+	return data.CSRF
+}
+
+// refusal is the portal's word for its refusal. A code is a short name or a
+// number, such as invalid_csrf; anything else is not repeated.
+func (a joinAnswer) refusal() string {
+	if len(a.Errors) == 0 {
+		return "refused"
+	}
+	if code := fmt.Sprint(a.Errors[0].Code); refusalRE.MatchString(code) {
+		return "refused: " + code
+	}
+	return "refused: an unknown code"
 }
 
 // tryJoinCall asks for the running call, once more if the portal renews the
@@ -396,7 +459,7 @@ func (f *flight) tryJoinCall(ctx context.Context, client *http.Client, page *Gue
 	case status != http.StatusOK:
 		return guestCall{}, badStatus(ErrUnreachable, stepJoin, status)
 	case answer.Status != "success":
-		return guestCall{}, fmt.Errorf("%w: %s: refused", ErrUnreachable, stepJoin)
+		return guestCall{}, fmt.Errorf("%w: %s: %s", ErrUnreachable, stepJoin, answer.refusal())
 	case answer.Data.Success != nil && !*answer.Data.Success:
 		return guestCall{}, fmt.Errorf("%w: %s: no call to join", ErrNoHost, stepJoin)
 	case answer.Data.Call.UUID == "" || answer.Data.CallToken == "":

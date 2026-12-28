@@ -77,8 +77,11 @@ type Provider struct {
 	stall      time.Duration
 	sleep      func(ctx context.Context, d time.Duration) error
 
+	store guestStore // the guests kept between starts, see GuestFileEnv
+
 	mu     sync.Mutex
 	guests map[guestKey]guestMemory // what each tunnel's guest remembers
+	slots  map[guestKey]int         // each tunnel's place in the guest file
 	pairs  map[pairKey]heldPair     // the host pairs held
 }
 
@@ -105,6 +108,8 @@ type flight struct {
 	room    Room
 	client  *http.Client // no cookie jar, no redirects
 	secrets []string
+	// guestRefused says the last register was answered, and with no guest.
+	guestRefused bool
 }
 
 // Issue joins the room in cfg.RoomURL: as the host when cfg.HostPair names a

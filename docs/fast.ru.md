@@ -13,9 +13,9 @@
 
 > **Важно:** Обязательно проверяйте, есть ли сервис видеозвонков у вас в белых списках, работает ли он в вашей сети и так далее. Если нет - используйте другой.
 
-Это самый простой способ. Всё запускается в контейнере [Podman](https://ru.wikipedia.org/wiki/Podman). Скрипт делает всё сам: клонирует [исходники](https://github.com/openlibrecommunity/olcrtc), собирает бинарник в контейнере, генерирует конфиг и запускает.
+Это самый простой способ. Всё запускается в контейнере [Podman](https://ru.wikipedia.org/wiki/Podman). Скрипт делает всё сам: клонирует [исходники](https://github.com/ghostlane-project/olcrtc), собирает бинарник в контейнере, генерирует конфиг и запускает.
 
-Проект в бете. По проблемам: t.me/openlibrecommunity
+Проект в бете. Проблемы и вопросы пишите в [issues](https://github.com/ghostlane-project/olcrtc/issues).
 
 Хочешь собрать бинарник руками - смотри [manual.ru.md](manual.ru.md).
 
@@ -70,7 +70,7 @@ curl -fsSL https://raw.githubusercontent.com/ghostlane-project/olcrtc/v0.21.0/in
 Или сначала склонировать репозиторий, если хочется иметь исходники рядом:
 
 ```sh
-git clone https://github.com/openlibrecommunity/olcrtc --recurse-submodules
+git clone https://github.com/ghostlane-project/olcrtc --recurse-submodules
 cd olcrtc
 ```
 

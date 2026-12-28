@@ -13,9 +13,9 @@
 
 > **Important:** always check that the video call service you need is on the allow lists, that it works in your network, and so on. If not, use another one.
 
-This is the easiest way. Everything runs inside a [Podman](https://en.wikipedia.org/wiki/Podman) container. The script does everything itself: clones the [sources](https://github.com/openlibrecommunity/olcrtc), builds the binary in a container, generates a config and starts it.
+This is the easiest way. Everything runs inside a [Podman](https://en.wikipedia.org/wiki/Podman) container. The script does everything itself: clones the [sources](https://github.com/ghostlane-project/olcrtc), builds the binary in a container, generates a config and starts it.
 
-The project is in beta. For issues: t.me/openlibrecommunity
+The project is in beta. Problems and questions go to [issues](https://github.com/ghostlane-project/olcrtc/issues).
 
 If you want to build the binary by hand, see [manual.md](manual.md).
 
@@ -70,7 +70,7 @@ curl -fsSL https://raw.githubusercontent.com/ghostlane-project/olcrtc/v0.21.0/in
 Or clone the repository first, if you want the source next to it:
 
 ```sh
-git clone https://github.com/openlibrecommunity/olcrtc --recurse-submodules
+git clone https://github.com/ghostlane-project/olcrtc --recurse-submodules
 cd olcrtc
 ```
 
