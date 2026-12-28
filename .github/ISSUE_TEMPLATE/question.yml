@@ -7,8 +7,7 @@ body:
     attributes:
       value: |
         Перед заполнением:
-        - Прочти [docs/configuration.md](https://github.com/openlibrecommunity/olcrtc/blob/main/docs/configuration.md), [docs/fast.md](https://github.com/openlibrecommunity/olcrtc/blob/main/docs/fast.md), [docs/manual.md](https://github.com/openlibrecommunity/olcrtc/blob/main/docs/manual.md).
-        - Общие "как запустить" - [Telegram-чат](https://t.me/openlibrecommunitychat/91706), там быстрее ответят.
+        - Прочти [docs/configuration.md](https://github.com/ghostlane-project/olcrtc/blob/proofkit/docs/configuration.md), [docs/fast.md](https://github.com/ghostlane-project/olcrtc/blob/proofkit/docs/fast.md), [docs/manual.md](https://github.com/ghostlane-project/olcrtc/blob/proofkit/docs/manual.md).
         - Если поведение похоже на баг (отвалы, таймауты, краши) - заводи Bug report.
 
   - type: checkboxes
@@ -16,7 +15,7 @@ body:
     attributes:
       label: Pre-flight
       options:
-        - label: Я прочитал документацию в [docs](https://github.com/openlibrecommunity/olcrtc/tree/main/docs) и не нашёл ответа.
+        - label: Я прочитал документацию в [docs](https://github.com/ghostlane-project/olcrtc/tree/proofkit/docs) и не нашёл ответа.
           required: true
         - label: Я искал похожие issue (открытые и закрытые) и не нашёл дубликата.
           required: true

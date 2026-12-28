@@ -119,7 +119,7 @@ mage --version
 ## Step 4: Clone the repository
 
 ```sh
-git clone https://github.com/openlibrecommunity/olcrtc
+git clone https://github.com/ghostlane-project/olcrtc
 cd olcrtc
 ```
 

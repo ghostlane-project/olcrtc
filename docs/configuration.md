@@ -181,6 +181,50 @@ net:
   dns: "8.8.8.8:53"
 ```
 
+### Server for Bitrix24
+
+A guest is let into a Bitrix24 conference only while the call has a host, so the server is the host. It never signs in to the portal: it joins with a pair of tokens, the call token and the user token, that the portal gives to a signed-in user.
+
+1. Make a video conference on your portal, let guests in by its link, and sign in to the portal in a browser as the user who made it.
+2. Open the conference's link (`https://acme.bitrix24.ru/video/abcd1234`) in that browser, do not join the call, open the developer console and run:
+
+```js
+const read = async (o) => (await fetch(location.href, o)).text();
+const chatId = (await read({ credentials: 'omit' })).match(/chatId:\s*'([^']+)'/)[1];
+const sessid = (await read()).match(/bitrix_sessid["']?\s*[:=]\s*["']([a-f0-9]{8,})/)[1];
+const answer = await (await fetch('/bitrix/services/main/ajax.php?action=call.Call.getCallToken&sessid=' + sessid, {
+  method: 'POST',
+  headers: { 'X-Bitrix-Csrf-Token': sessid },
+  body: new URLSearchParams({ chatId, sessid }),
+})).json();
+console.log(JSON.stringify({ call_token: answer.data.callToken, user_token: answer.data.userToken, reuse_secs: 0 }));
+```
+
+3. Put the printed line into a file on the server and close it to others: `chmod 600 /etc/olcrtc/pair.json`.
+4. Start the server; clients join by the conference's link as guests:
+
+```yaml
+mode: srv
+auth:
+  provider: bitrix24
+  pair_file: "/etc/olcrtc/pair.json"
+room:
+  id: "acme.bitrix24.ru/abcd1234"
+crypto:
+  key: "REPLACE_ME_WITH_64_HEX_CHARS"
+net:
+  transport: datachannel
+  dns: "8.8.8.8:53"
+```
+
+How long a pair works:
+
+- The portal states no lifetime. A pair stops working as soon as the same user gets a newer one for the conference, and when somebody is removed from the conference's chat. So do not run the snippet again while the server works, and do not host the call from the browser with that user.
+- The file is read at every join. When the server's log says that the host pair was refused, get a new pair and replace the file. The server takes it at its next try; after several refused tries in a row it stops, then start it again.
+- To run without a person, give the server `auth.pair_url` instead of the file: your own service, which holds the signed-in session and answers with a fresh pair (see [Schema](#schema)). Keep the portal's session there, never on the server that carries the traffic.
+
+The pair lets its holder host your conference: treat it as a password.
+
 ### Client
 
 ```yaml
