@@ -26,9 +26,10 @@ var errStalled = errors.New("no bytes arrived")
 // 16 KiB of it and then nothing, the same ones every time (measured 12-24
 // from two networks): a read that goes quiet for stall is given up and asked
 // again on a new connection, which reaches another address as the name's
-// answer rotates. Six tries miss once in about two thousand loads. A slow
-// page that keeps coming is read to its end. A stall of 0 is the usual one;
-// request builds the request of one try.
+// answer rotates. Six tries miss once in about two thousand loads. A page
+// that breaks off before its end is asked again too, and a slow one that
+// keeps coming is read to its end. A stall of 0 is the usual one; request
+// builds the request of one try.
 func LoadPage(
 	ctx context.Context, client *http.Client, stall time.Duration,
 	request func(ctx context.Context) (*http.Request, error),
@@ -39,20 +40,21 @@ func LoadPage(
 	ctx, cancel := context.WithTimeout(ctx, pageLimit)
 	defer cancel()
 	var (
-		got     reply
-		stalled bool
-		err     error
+		got   reply
+		again bool
+		err   error
 	)
 	for range pageTries {
-		got, stalled, err = askPage(ctx, client, stall, request)
-		if !stalled || ctx.Err() != nil {
+		got, again, err = askPage(ctx, client, stall, request)
+		if !again || ctx.Err() != nil {
 			break
 		}
 	}
 	return got.status, got.body, err
 }
 
-// askPage is one try at the page. stalled says it failed for want of bytes.
+// askPage is one try at the page. The bool says that the page went quiet or
+// broke off, which the next try may not.
 func askPage(
 	ctx context.Context, client *http.Client, stall time.Duration,
 	request func(ctx context.Context) (*http.Request, error),
@@ -70,20 +72,24 @@ func askPage(
 	req.Close = true
 	unbounded := *client
 	unbounded.Timeout = 0 // the quiet rule and pageLimit bound it
+	read := &kicking{kick: func() { timer.Reset(stall) }}
 	got, err := sendThrough(&unbounded, req, stepPage, func(body io.Reader) io.Reader {
 		timer.Reset(stall)
-		return &kicking{r: body, kick: func() { timer.Reset(stall) }}
+		read.r = body
+		return read
 	})
 	if err != nil && errors.Is(context.Cause(ctx), errStalled) {
 		return reply{}, true, fmt.Errorf("%w: %s: %w", ErrUnreachable, stepPage, errStalled)
 	}
-	return got, false, err
+	return got, read.broke, err
 }
 
-// kicking says so at every read that brought something.
+// kicking says so at every read that brought something, and keeps whether the
+// body broke off before its end.
 type kicking struct {
-	r    io.Reader
-	kick func()
+	r     io.Reader
+	kick  func()
+	broke bool
 }
 
 func (k *kicking) Read(p []byte) (int, error) {
@@ -91,5 +97,6 @@ func (k *kicking) Read(p []byte) (int, error) {
 	if n > 0 {
 		k.kick()
 	}
+	k.broke = err != nil && !errors.Is(err, io.EOF)
 	return n, err //nolint:wrapcheck // a reader hands io.EOF on as it is
 }

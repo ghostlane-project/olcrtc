@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -52,9 +53,11 @@ type fakeAnswer struct {
 	body   string
 	header map[string]string
 	// stall sends the start of the body and then nothing; drip sends it in
-	// that many pieces, a pause before each.
+	// that many pieces, a pause before each; cut sends half of it and closes
+	// the connection.
 	stall bool
 	drip  int
+	cut   bool
 }
 
 // goodAnswers is a conference with a host in its call.
@@ -154,6 +157,9 @@ func (f *fake) write(w http.ResponseWriter, r *http.Request, a fakeAnswer) {
 		case <-r.Context().Done():
 		case <-time.After(5 * time.Second):
 		}
+	case a.cut:
+		w.Header().Set("Content-Length", strconv.Itoa(len(a.body)))
+		_, _ = w.Write([]byte(a.body[:len(a.body)/2]))
 	case a.drip > 0:
 		size := len(a.body)/a.drip + 1
 		for rest := a.body; rest != ""; {
