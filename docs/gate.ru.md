@@ -82,6 +82,7 @@ go test -count=1 -tags olcrtc_lean -timeout 45m ./internal/gate -run '^TestGate$
 | `OLCRTC_GATE_VKTEAMS_ROOMS` | пул VK Teams, если его флаг пуст |
 | `OLCRTC_GATE_BITRIX24_ROOMS` | пул Bitrix24, если его флаг пуст |
 | `OLCRTC_GATE_BITRIX24_SESSION` | сессия вошедшего на портал, значение заголовка `Cookie`, с которой выпускаются пары ведущего; флага у неё нет: он был бы виден в списке процессов |
+| `OLCRTC_GATE_BITRIX24_GUESTS` | гости портала, под которыми возвращаются клиенты: значения cookie `BITRIX_CALL_HASH` через запятую, четыре для самого гейта, один для клиента через ретранслятор, десять для S10. Клиент, которому не хватило, регистрирует нового гостя |
 | `OLCRTC_GATE_MAX_KEYS` | две calls-сессии пары max через запятую, первой - серверная; две стороны движка - две личности, иначе дедуп SFU по uid разрывает пару |
 | `OLCRTC_GATE_WBSTREAM_ROOMS` | пул WB Stream, если его флаг пуст |
 | `OLCRTC_GATE_WBSTREAM_TOKEN` | токен аккаунта WB Stream для локального сервера; флага у него нет |
@@ -134,6 +135,7 @@ go test -count=1 -tags olcrtc_lean -timeout 45m ./internal/gate -run '^TestGate$
 | `GATE_VKTEAMS_ROOMS` | да | `OLCRTC_GATE_VKTEAMS_ROOMS` | пул VK Teams: ссылки на вход (https://calls.myteam.mail.ru/join/<hash>) в звонки, куда пускают гостей. В дефолтном обходе с 27.12.2026 |
 | `GATE_BITRIX24_ROOMS` | да | `OLCRTC_GATE_BITRIX24_ROOMS` | пул Bitrix24: гостевые ссылки (https://<portal>/video/<alias>) на конференции, которых не касается ни другой прогон, ни сервер. В дефолтном обходе с 27.12.2026 |
 | `GATE_BITRIX24_SESSION` | да | `OLCRTC_GATE_BITRIX24_SESSION` | сессия вошедшего на портал, значение заголовка `Cookie`, читается вместе с пулом. Хватает сохранённого входа, `BITRIX_SM_UIDH=...; BITRIX_SM_UIDL=...`: он живёт около года; `PHPSESSID` кончается за сутки, и портал начинает новую |
+| `GATE_BITRIX24_GUESTS` | нет | `OLCRTC_GATE_BITRIX24_GUESTS` | гости, под которыми возвращаются клиенты. Конференция считает всех, кто когда-либо входил, и с полным списком отказывает новому (`user_limit_reached`), поэтому без них прогоны заполняют конференцию. Гости принадлежат порталу, а не одной конференции; пулу другого репозитория нужны свои |
 | `GATE_WBSTREAM_ROOMS` | нет | `OLCRTC_GATE_WBSTREAM_ROOMS` | пул WB Stream: id или URL комнат. Читается, когда `wbstream` назван в `-olcrtc.gate-providers` |
 | `GATE_WBSTREAM_TOKEN` | нет | `OLCRTC_GATE_WBSTREAM_TOKEN` | access token аккаунта WB Stream, читается вместе с пулом |
 | `GATE_VKCALLS_ROOMS` | нет | `OLCRTC_GATE_VKCALLS_ROOMS` | Пул VK Calls: ссылки на комнаты (https://vk.ru/call/join/<id>). Читается, когда провайдер `vkcalls` назван в `-olcrtc.gate-providers`; в дефолтном обходе был с 28.09.2026 (после live-валидации движка, 19 Мбит/с в обе стороны, S0-S7) до 02.12.2026, когда VK стал отказывать любому гостю; идёт только когда назван |

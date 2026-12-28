@@ -335,6 +335,7 @@ jobs:
           GATE_MAX_KEYS: ${{ secrets.GATE_MAX_KEYS }}
           GATE_BITRIX24_ROOMS: ${{ secrets.GATE_BITRIX24_ROOMS }}
           GATE_BITRIX24_SESSION: ${{ secrets.GATE_BITRIX24_SESSION }}
+          GATE_BITRIX24_GUESTS: ${{ secrets.GATE_BITRIX24_GUESTS }}
         run: |
           # Every value is masked before any step could print it. Split on
           # line breaks too: a line of a value the mask missed would print.
@@ -400,6 +401,7 @@ jobs:
               if [ "${#v}" -ge 3 ]; then mask "$v"; fi
             done
           done < <(entries "$GATE_BITRIX24_ROOMS")
+          while IFS= read -r e; do mask "$e"; done < <(entries "$GATE_BITRIX24_GUESTS")
           # The session whole (a comma may be part of it, so it is not split as
           # a pool is) and each cookie value long enough not to blot ordinary text.
           while IFS= read -r e; do
@@ -460,6 +462,7 @@ jobs:
           OLCRTC_GATE_MAX_KEYS: ${{ secrets.GATE_MAX_KEYS }}
           OLCRTC_GATE_BITRIX24_ROOMS: ${{ secrets.GATE_BITRIX24_ROOMS }}
           OLCRTC_GATE_BITRIX24_SESSION: ${{ secrets.GATE_BITRIX24_SESSION }}
+          OLCRTC_GATE_BITRIX24_GUESTS: ${{ secrets.GATE_BITRIX24_GUESTS }}
         run: |
           go test -count=1 -timeout 25m ./internal/gate -run '^TestGate$' -v \
             -olcrtc.gate -olcrtc.gate-target=local -olcrtc.gate-dir=gate-artifacts/cli \
@@ -485,6 +488,7 @@ jobs:
           OLCRTC_GATE_MAX_KEYS: ${{ secrets.GATE_MAX_KEYS }}
           OLCRTC_GATE_BITRIX24_ROOMS: ${{ secrets.GATE_BITRIX24_ROOMS }}
           OLCRTC_GATE_BITRIX24_SESSION: ${{ secrets.GATE_BITRIX24_SESSION }}
+          OLCRTC_GATE_BITRIX24_GUESTS: ${{ secrets.GATE_BITRIX24_GUESTS }}
         run: |
           go test -count=1 -tags olcrtc_lean -timeout 60m ./internal/gate -run '^TestGate$' -v \
             -olcrtc.gate -olcrtc.gate-target=local -olcrtc.gate-dir=gate-artifacts/mobile \
@@ -511,6 +515,7 @@ jobs:
           OLCRTC_GATE_MAX_KEYS: ${{ secrets.GATE_MAX_KEYS }}
           OLCRTC_GATE_BITRIX24_ROOMS: ${{ secrets.GATE_BITRIX24_ROOMS }}
           OLCRTC_GATE_BITRIX24_SESSION: ${{ secrets.GATE_BITRIX24_SESSION }}
+          OLCRTC_GATE_BITRIX24_GUESTS: ${{ secrets.GATE_BITRIX24_GUESTS }}
         run: |
           go test -count=1 -timeout 15m ./internal/gate -run '^TestGate$' -v \
             -olcrtc.gate -olcrtc.gate-target=local -olcrtc.gate-dir=gate-artifacts/cli-dtls \

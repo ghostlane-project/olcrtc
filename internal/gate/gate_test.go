@@ -386,6 +386,7 @@ func localTarget(t *testing.T, root, dtlsProfile string, dry bool) (*LocalTarget
 		Bitrix24Rooms: listOf(*gateBitrix24, os.Getenv(envBitrix24Rooms)),
 		// ai-generated: trimmed, one stray line break would end the header.
 		Bitrix24Session: bitrix24Session(),
+		Bitrix24Guests:  listOf("", os.Getenv(envBitrix24Guests)),
 		// ai-generated: trimmed as the WB token is, one stray line break
 		// and the pair joins under half a key.
 		MaxKeys: maxKeys(os.Getenv(EnvMaxKeys)),
@@ -460,6 +461,7 @@ func startOrigin(t *testing.T) *Origin {
 func localSecrets(o LocalOptions) []string {
 	out := []string{o.WBStreamToken}
 	out = append(out, sessionSecrets(o.Bitrix24Session)...)
+	out = append(out, o.Bitrix24Guests...)
 	for _, e := range o.TelemostRooms {
 		out = append(out, e, TelemostURL(e))
 	}

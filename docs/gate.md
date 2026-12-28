@@ -82,6 +82,7 @@ The environment:
 | `OLCRTC_GATE_VKTEAMS_ROOMS` | VK Teams pool, when its flag is empty |
 | `OLCRTC_GATE_BITRIX24_ROOMS` | Bitrix24 pool, when its flag is empty |
 | `OLCRTC_GATE_BITRIX24_SESSION` | signed-in portal session, a `Cookie` header's value, the host pairs are minted with; it has no flag, a flag would show in the process list |
+| `OLCRTC_GATE_BITRIX24_GUESTS` | guests of the portal the clients come back as, comma-separated values of the cookie `BITRIX_CALL_HASH`: four for the gate's own process, one for the relay client, ten for S10. A client past the list registers a new guest |
 | `OLCRTC_GATE_MAX_KEYS` | the max pair's two calls session keys, comma-separated, the server's first; the two engine sides are two identities, or the SFU's same-uid dedup tears the pair apart |
 | `OLCRTC_GATE_WBSTREAM_ROOMS` | WB Stream pool, when its flag is empty |
 | `OLCRTC_GATE_WBSTREAM_TOKEN` | WB Stream account token of the local server; it has no flag |
@@ -132,6 +133,7 @@ Secrets of the engine repository (Settings > Secrets and variables > Actions) fo
 | `GATE_VKTEAMS_ROOMS` | yes | `OLCRTC_GATE_VKTEAMS_ROOMS` | VK Teams pool: join links (https://calls.myteam.mail.ru/join/<hash>) of calls that let guests in. In the default walk since 2026-12-27 |
 | `GATE_BITRIX24_ROOMS` | yes | `OLCRTC_GATE_BITRIX24_ROOMS` | Bitrix24 pool: guest links (https://<portal>/video/<alias>) of conferences no other run and no server uses. In the default walk since 2026-12-27 |
 | `GATE_BITRIX24_SESSION` | yes | `OLCRTC_GATE_BITRIX24_SESSION` | a signed-in session of the portal, a `Cookie` header's value, read with the pool. The stored login alone, `BITRIX_SM_UIDH=...; BITRIX_SM_UIDL=...`, is enough and lasts about a year; `PHPSESSID` runs out within a day, and the portal starts another |
+| `GATE_BITRIX24_GUESTS` | no | `OLCRTC_GATE_BITRIX24_GUESTS` | guests the clients come back as. A conference counts every guest that ever joined and refuses a new one when its list is full (`user_limit_reached`), so without them the runs use the conference up. They belong to the portal, not to one conference; another repository's pool needs guests of its own |
 | `GATE_WBSTREAM_ROOMS` | no | `OLCRTC_GATE_WBSTREAM_ROOMS` | WB Stream pool: ids or room URLs. Read when `wbstream` is named in `-olcrtc.gate-providers` |
 | `GATE_WBSTREAM_TOKEN` | no | `OLCRTC_GATE_WBSTREAM_TOKEN` | WB Stream account access token, read with the pool |
 | `GATE_VKCALLS_ROOMS` | no | `OLCRTC_GATE_VKCALLS_ROOMS` | VK Calls pool: room URLs (https://vk.ru/call/join/<id>). Read when the `vkcalls` provider is named in `-olcrtc.gate-providers`; it was in the default walk from 2026-09-28 (after the engine's live validation, 19 Mbit/s both ways, S0-S7) until 2026-12-02, when VK began refusing every guest; it runs only when named |

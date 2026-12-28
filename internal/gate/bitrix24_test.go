@@ -464,7 +464,7 @@ func ciWorkflow(t *testing.T) string {
 
 func TestCIHandsTheBitrix24SecretsToEveryGateStep(t *testing.T) {
 	ci := ciWorkflow(t)
-	for _, name := range []string{"BITRIX24_ROOMS", "BITRIX24_SESSION"} {
+	for _, name := range []string{"BITRIX24_ROOMS", "BITRIX24_SESSION", "BITRIX24_GUESTS"} {
 		line := "OLCRTC_GATE_" + name + ": ${{ secrets.GATE_" + name + " }}"
 		if n := strings.Count(ci, line); n != 3 {
 			t.Errorf("ci.yml hands %s to %d gate steps, want 3", name, n)
@@ -504,7 +504,8 @@ func TestTheBitrix24MaskBlockMasksLinksAndSession(t *testing.T) {
 	session := "PHPSESSID=fake-session-0001; lang=en; L=fake-login,01"
 	cmd := exec.Command(bash, "-c", script)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"),
-		"GATE_BITRIX24_ROOMS=" + link + ",", "GATE_BITRIX24_SESSION=" + session}
+		"GATE_BITRIX24_ROOMS=" + link + ",", "GATE_BITRIX24_SESSION=" + session,
+		"GATE_BITRIX24_GUESTS=fake-guest-01\nfake-guest-02"}
 	out, _ := cmd.Output()
 	var got []string
 	for _, line := range strings.Split(string(out), "\n") {
@@ -515,7 +516,7 @@ func TestTheBitrix24MaskBlockMasksLinksAndSession(t *testing.T) {
 	slices.Sort(got)
 	got = slices.Compact(got)
 	want := []string{link, "Acme.bitrix24.ru", "acme.bitrix24.ru", "Acme", "acme", "AbCd1234", "abcd1234",
-		session, "fake-session-0001", "fake-login,01"}
+		session, "fake-session-0001", "fake-login,01", "fake-guest-01", "fake-guest-02"}
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("the block masks %q, want %q", got, want)
@@ -762,5 +763,59 @@ i=0; while [ "$i" -lt 600 ]; do sleep 0.05; i=$((i+1)); done`)
 	}
 	if _, err := lt.restartServer(context.Background(), ep); err == nil {
 		t.Error("a stopped pair's server was started again")
+	}
+}
+
+// Each client of a run comes back as a guest of its own, and no two children
+// share one: two links under one guest put each other out of the call.
+func TestEachClientComesBackAsItsOwnGuest(t *testing.T) {
+	t.Setenv(authBitrix24.GuestFileEnv, "/elsewhere")
+	pool := make([]string, 6)
+	for i := range pool {
+		pool[i] = fmt.Sprintf("guest-hash-%d", i)
+	}
+	work, dir := t.TempDir(), t.TempDir()
+	lt := fakeLocal(t, work, LocalOptions{
+		Providers: []string{"bitrix24"}, Transports: []string{"datachannel"}, Bitrix24Rooms: []string{fakeBitrix},
+		Bitrix24Guests: pool,
+	}, `trap 'exit 0' TERM
+echo "guests [$OLCRTC_BITRIX24_GUEST_FILE] $(cat "$OLCRTC_BITRIX24_GUEST_FILE" 2>/dev/null)"
+echo "SOCKS5 server listening on 127.0.0.1:1"
+i=0; while [ "$i" -lt 600 ]; do sleep 0.05; i=$((i+1)); done`)
+	ep := Endpoint{Provider: "bitrix24", Transport: "datachannel", Room: fakeBitrix,
+		Key: strings.Repeat("ab", 32), DNS: "8.8.8.8:53"}
+	for _, row := range []struct{ name, want string }{
+		{"relay", pool[4]}, {"guest-1", pool[5]}, {"relay", pool[4]}, {"guest-2", ""},
+	} {
+		tun, rawLog, err := lt.startChildClient(context.Background(), ep, dir, row.name, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := readTargetFile(t, rawLog)
+		tun.Stop()
+		for i, hash := range pool {
+			if strings.Contains(raw, hash) != (hash == row.want) {
+				t.Errorf("%s, guest %d: want %q in\n%s", row.name, i, row.want, raw)
+			}
+		}
+		if row.want == "" && !strings.Contains(raw, "guests []") {
+			t.Errorf("%s has a file with no guest left for it:\n%s", row.name, raw)
+		}
+		if kept := readTargetFile(t, filepath.Join(dir, row.name+".log")); strings.Contains(kept, "guest-hash") {
+			t.Errorf("%s: the kept log names a guest:\n%s", row.name, kept)
+		}
+	}
+	if err := lt.ownGuestFile(ep); err != nil {
+		t.Fatal(err)
+	}
+	ownPath := filepath.Join(work, "guests-own.json")
+	if got := os.Getenv(authBitrix24.GuestFileEnv); got != ownPath {
+		t.Fatalf("the gate's own clients read %q, want %q", got, ownPath)
+	}
+	own := readTargetFile(t, ownPath)
+	for i, hash := range pool {
+		if strings.Contains(own, hash) != (i < ownGuests) {
+			t.Errorf("the gate's own guests, guest %d:\n%s", i, own)
+		}
 	}
 }
