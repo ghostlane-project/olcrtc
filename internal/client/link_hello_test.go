@@ -3,6 +3,9 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -14,6 +17,7 @@ import (
 	"github.com/xtaci/smux"
 
 	cryptopkg "github.com/openlibrecommunity/olcrtc/internal/crypto"
+	"github.com/openlibrecommunity/olcrtc/internal/framing"
 	"github.com/openlibrecommunity/olcrtc/internal/handshake"
 	"github.com/openlibrecommunity/olcrtc/internal/muxconn"
 	"github.com/openlibrecommunity/olcrtc/internal/transport"
@@ -178,6 +182,121 @@ func TestOpenControlStreamRejectEndsItAtOnce(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
 		t.Fatalf("a rejection took %v to come back; it must not wait for the resend interval", elapsed)
+	}
+}
+
+// replyTo reads the hello on stream and writes the frame reply makes of it.
+func replyTo(stream *smux.Stream, reply func(handshake.Hello) []byte) {
+	raw, err := framing.ReadBytes(stream, handshake.MaxMessageSize)
+	if err != nil {
+		return
+	}
+	var hello handshake.Hello
+	if json.Unmarshal(raw, &hello) == nil {
+		_, _ = stream.Write(reply(hello))
+	}
+}
+
+func framed(body string) []byte {
+	return append(binary.BigEndian.AppendUint32(nil, uint32(len(body))), body...) //nolint:gosec // short
+}
+
+// To a client that knows its server's key, an answer that proves nothing is
+// no answer, whatever it says and however the stream it came on ends: the
+// client goes on asking and takes the server's.
+func TestAPinnedClientIsTurnedAwayByNobodyElse(t *testing.T) {
+	setHelloResend(t, 50*time.Millisecond)
+	identity := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{1}, ed25519.SeedSize))
+	public, _ := identity.Public().(ed25519.PublicKey)
+	answers := map[string]func(handshake.Hello) []byte{
+		"a rejection": func(h handshake.Hello) []byte {
+			return framed(`{"version":3,"type":"SERVER_REJECT","reason":"no seats","challenge":"` + h.Challenge + `"}`)
+		},
+		"another version": func(h handshake.Hello) []byte {
+			return framed(`{"version":4,"type":"SERVER_WELCOME","session_id":"x","challenge":"` + h.Challenge + `"}`)
+		},
+		"a hello": func(h handshake.Hello) []byte {
+			return framed(`{"version":3,"type":"CLIENT_HELLO","challenge":"` + h.Challenge + `"}`)
+		},
+		"a field of another type": func(h handshake.Hello) []byte {
+			return framed(`{"version":3,"type":"SERVER_WELCOME","session_id":7,"challenge":"` + h.Challenge + `"}`)
+		},
+		"no message":              func(handshake.Hello) []byte { return framed(`{"ve`) },
+		"a frame that is too big": func(handshake.Hello) []byte { return []byte{0x7f, 0xff, 0xff, 0xff, '{'} },
+		"silence":                 func(handshake.Hello) []byte { return nil },
+	}
+	for name, answer := range answers {
+		t.Run(name, func(t *testing.T) {
+			serverSess, clientSess := newSmuxPair(t)
+			go func() {
+				// Longer than the hellos would last, were each closed stream
+				// followed by another hello at once.
+				for until := time.Now().Add(120 * time.Millisecond); time.Now().Before(until); {
+					stream := acceptStream(serverSess)
+					if stream == nil {
+						return
+					}
+					replyTo(stream, answer)
+					_ = stream.Close()
+				}
+				if stream := acceptStream(serverSess); stream != nil {
+					_, _, _ = handshake.Accept(stream, okAuth, handshake.Terms{
+						Identity: identity, Agree: func(*handshake.Share) bool { return true },
+					})
+				}
+			}()
+			r := openSession(context.Background(), clientSess, "dev", nil, 5*time.Second, public)
+			if r.err != nil {
+				t.Fatalf("openSession() error = %v", r.err)
+			}
+			_ = r.stream.Close()
+			if r.sessionID != "sess-1" || r.share == nil {
+				t.Fatalf("openSession() = %q, share %v", r.sessionID, r.share)
+			}
+		})
+	}
+}
+
+// When nobody proves to be the server, the error says what was answered; and
+// a session that is gone ends the wait there and then.
+func TestAPinnedClientSaysHowItWasAnswered(t *testing.T) {
+	setHelloResend(t, 50*time.Millisecond)
+	public, _ := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{1}, ed25519.SeedSize)).Public().(ed25519.PublicKey)
+	serve := func(sess *smux.Session, streams int, auth handshake.AuthFunc) {
+		for range streams {
+			stream := acceptStream(sess)
+			if stream == nil {
+				return
+			}
+			_, _, _ = handshake.Accept(stream, auth, handshake.Terms{})
+			_ = stream.Close()
+		}
+		_ = sess.Close()
+	}
+	noSeats := func(string, map[string]any) (string, error) { return "", errors.New("no seats") }
+	for _, c := range []struct {
+		name    string
+		auth    handshake.AuthFunc
+		streams int
+		within  time.Duration
+		want    error
+	}{
+		{"rejected to the end", noSeats, 100, 2 * time.Second, handshake.ErrRejected},
+		{"unproven to the end", okAuth, 100, 2 * time.Second, handshake.ErrServerUnproven},
+		{"rejected, then gone", noSeats, 2, 400 * time.Millisecond, handshake.ErrRejected},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			serverSess, clientSess := newSmuxPair(t)
+			go serve(serverSess, c.streams, c.auth)
+			start := time.Now()
+			r := openSession(context.Background(), clientSess, "dev", nil, time.Second, public)
+			if !errors.Is(r.err, c.want) || r.stream != nil {
+				t.Fatalf("openSession() error = %v, want %v", r.err, c.want)
+			}
+			if took := time.Since(start); took > c.within {
+				t.Fatalf("the wait ended after %s", took)
+			}
+		})
 	}
 }
 

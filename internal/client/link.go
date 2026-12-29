@@ -201,7 +201,9 @@ func openSession(
 			race.closeAllBut(nil)
 			return helloResult{err: fmt.Errorf("handshake client: %w", ctx.Err())}
 		case <-resend.C:
-			race.resend()
+			if !race.resend() && race.pending == 0 {
+				return race.fail()
+			}
 		case r := <-race.replies:
 			if result, done := race.settle(ctx, r); done {
 				return result
@@ -226,10 +228,11 @@ type helloRace struct {
 	deviceID string
 	claims   map[string]any
 	deadline time.Time
-	// serverKey pins the server; unproven keeps that one stream was answered
-	// without its proof, to say so whatever the last stream ends with.
+	// serverKey pins the server. Nothing but its proven welcome decides the
+	// race then: anybody with the room key can answer a hello, and end the
+	// stream it came on.
 	serverKey ed25519.PublicKey
-	unproven  error
+	reason    error // what the race ends with if nobody wins it
 	replies   chan helloResult
 	streams   []*smux.Stream
 	pending   int
@@ -286,10 +289,16 @@ func (h *helloRace) start(stream *smux.Stream) {
 	}()
 }
 
-// resend sends another hello when the cap and the deadline allow it; a hello
-// that would time out half an interval later is not worth sending.
+// mayResend reports whether the cap, the deadline and the session allow
+// another hello; one that would time out half an interval later is not worth
+// sending.
+func (h *helloRace) mayResend() bool {
+	return len(h.streams) < maxHelloAttempts && time.Until(h.deadline) > helloResendInterval/2 && !h.session.IsClosed()
+}
+
+// resend sends another hello if it may.
 func (h *helloRace) resend() bool {
-	if len(h.streams) >= maxHelloAttempts || time.Until(h.deadline) <= helloResendInterval/2 {
+	if !h.mayResend() {
 		return false
 	}
 	if err := h.send(); err != nil {
@@ -309,7 +318,10 @@ func (h *helloRace) closeAllBut(keep *smux.Stream) {
 
 // settle takes one stream's result and reports whether the race is decided:
 // by a welcome, by an answer that makes another hello pointless, or by the
-// last unanswered hello with no time left for another.
+// last unanswered hello with no time left for another. With a pinned server
+// there is no such answer, and the next hello goes at its interval, however
+// soon the streams end: hellos sent as fast as somebody ends them would be
+// used up before the server has answered one.
 func (h *helloRace) settle(ctx context.Context, r helloResult) (helloResult, bool) {
 	h.pending--
 	if r.err == nil {
@@ -318,21 +330,38 @@ func (h *helloRace) settle(ctx context.Context, r helloResult) (helloResult, boo
 		return r, true
 	}
 	_ = r.stream.Close()
-	if errors.Is(r.err, handshake.ErrServerUnproven) {
-		h.unproven = r.err
-	}
+	h.note(r.err)
 	if ctx.Err() != nil {
 		h.closeAllBut(nil)
 		return helloResult{err: fmt.Errorf("handshake client: %w", ctx.Err())}, true
 	}
+	if h.serverKey != nil {
+		if h.pending > 0 || h.mayResend() {
+			return helloResult{}, false
+		}
+		return h.fail(), true
+	}
 	if !helloAnswered(r.err) && (h.pending > 0 || h.resend()) {
 		return helloResult{}, false
 	}
-	h.closeAllBut(nil)
-	if h.unproven != nil {
-		r.err = h.unproven
+	return h.fail(), true
+}
+
+// note keeps what says most about a race nobody wins: that a server did not
+// prove itself, then that one refused, then how the last stream ended.
+func (h *helloRace) note(err error) {
+	switch {
+	case errors.Is(h.reason, handshake.ErrServerUnproven):
+	case h.serverKey != nil && helloRefused(h.reason) && !errors.Is(err, handshake.ErrServerUnproven):
+	default:
+		h.reason = err
 	}
-	return helloResult{err: fmt.Errorf("handshake client: %w", r.err)}, true
+}
+
+// fail ends a race nobody has won.
+func (h *helloRace) fail() helloResult {
+	h.closeAllBut(nil)
+	return helloResult{err: fmt.Errorf("handshake client: %w", h.reason)}
 }
 
 // helloAnswered reports whether the peer replied to a hello, however badly:

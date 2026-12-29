@@ -12,8 +12,10 @@ import (
 
 	"github.com/xtaci/smux"
 
+	cryptopkg "github.com/openlibrecommunity/olcrtc/internal/crypto"
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
 	enginebuiltin "github.com/openlibrecommunity/olcrtc/internal/engine/builtin"
+	"github.com/openlibrecommunity/olcrtc/internal/muxconn"
 	"github.com/openlibrecommunity/olcrtc/internal/transport"
 	"github.com/openlibrecommunity/olcrtc/internal/transport/datachannel"
 	"github.com/openlibrecommunity/olcrtc/internal/udpwire"
@@ -227,6 +229,7 @@ func TestAnAssociationWhoseLaneNeverOpensEndsWithItsControlConnection(t *testing
 	c := newDirectTestClient(t, mustRules(t, "10.0.0.0/8\n"), staticLookup{})
 	c.ln = lane
 	c.udpFlows = map[uint64]clientUDPFlow{}
+	withTestSession(t, c)
 	// Only the association's end can let the datagram go within this test.
 	c.datagramReadyTimeout = time.Minute
 
@@ -266,6 +269,7 @@ func TestADatagramWaitsForTheLaneNoLongerThanItsDeadline(t *testing.T) {
 	c := newDirectTestClient(t, nil, staticLookup{})
 	c.ln = lane
 	c.udpFlows = map[uint64]clientUDPFlow{}
+	withTestSession(t, c)
 	c.datagramReadyTimeout = wait
 	assoc, cli := dnsTestSockets(t)
 	src := cli.LocalAddr().(*net.UDPAddr)
@@ -326,5 +330,68 @@ func TestADirectFlowLeavesTheSweeperToTheRun(t *testing.T) {
 	c.udpSweepOnce.Do(func() { started = true })
 	if !started {
 		t.Fatal("a direct flow started the client's sweeper on its association's context")
+	}
+}
+
+// withTestSession has c run a session over a link that takes everything, on
+// the room key, as with a server of an earlier release.
+func withTestSession(t *testing.T, c *Client) {
+	t.Helper()
+	conn := muxconn.New(observedLink{}, c.keys)
+	t.Cleanup(func() { _ = conn.Close() })
+	c.sessMu.Lock()
+	c.conn, c.sessionID = conn, "test-session"
+	c.sessMu.Unlock()
+}
+
+// Between two sessions the conns of the next are there and its handshake is
+// not done: what an application sends then does not go out under the room
+// key, and nothing under it is handed to an application.
+func TestADatagramNeedsASession(t *testing.T) {
+	c, lane := newDirectUDPTestClient(t, nil, staticLookup{})
+	assoc, cli := dnsTestSockets(t)
+	src := cli.LocalAddr().(*net.UDPAddr)
+	server, err := cryptopkg.NewKeySet([]byte("01234567890123456789012345678901"), cryptopkg.Server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func() {
+		c.forwardLocalUDP(context.Background(), lane, assoc, src, socksDatagram(t, udpLaneTestTarget, 4444, []byte("x")))
+	}
+	send()
+	if lane.count() != 1 || len(c.udpFlows) != 1 {
+		t.Fatalf("with a session: %d datagrams, %d flows", lane.count(), len(c.udpFlows))
+	}
+	flow, ok := c.udpFlowID(assoc, src, udpwire.Endpoint{Host: udpLaneTestTarget, Port: 4444})
+	if !ok || len(c.udpFlows) != 1 {
+		t.Fatal("the datagram's flow was not found again")
+	}
+	answer := func(text string) []byte {
+		wire, err := udpwire.Encode(udpwire.Frame{
+			Type: udpwire.FrameTypePacket, FlowID: flow, Payload: []byte(text),
+			Endpoint: udpwire.Endpoint{Host: udpLaneTestTarget, Port: 4444},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		record, err := server.Seal(wire, udpAAD())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return record
+	}
+
+	c.sessMu.Lock()
+	c.sessionID = "" // the handshake of the next one is under way
+	c.sessMu.Unlock()
+	send()
+	if lane.count() != 1 {
+		t.Fatal("a datagram went out with no session up")
+	}
+	c.onDatagram(answer("forged"))
+	withTestSession(t, c)
+	c.onDatagram(answer("answer"))
+	if _, payload := readSocksUDP(t, cli); string(payload) != "answer" {
+		t.Fatalf("the application got %q", payload)
 	}
 }

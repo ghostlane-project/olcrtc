@@ -353,25 +353,34 @@ func rejoins(t *testing.T, r *sessionRoom) {
 	echo := startEchoServer(t)
 	echoOnce(t, socks, echo, "olcrtc-first-join")
 	clientStream := r.stream(1)
-	first := r.frames(clientStream)
+	joins := []int{0}
+	quiet := func() { // what the join has still to say is said
+		time.Sleep(200 * time.Millisecond)
+		joins = append(joins, len(r.frames(clientStream)))
+	}
+	quiet()
 
 	for join := int32(2); join <= 3; join++ {
 		clientStream.triggerReconnect()
 		eventually(t, "the client has a new session", 8*time.Second, func() bool { return sessions.Load() == join })
 		echoOnce(t, socks, echo, "olcrtc-rejoined")
+		quiet()
 	}
 	if served.opened.Load() != 3 || served.closed.Load() != 2 {
 		t.Fatalf("server opened %d closed %d", served.opened.Load(), served.closed.Load())
 	}
 	// The sixteen bytes after the magic and the counter are the sender's
-	// prefix, one per lane and key set.
-	seen := map[string]bool{}
-	for _, record := range first {
-		seen[string(record[12:28])] = true
-	}
-	for _, record := range r.frames(clientStream)[len(first):] {
-		if seen[string(record[12:28])] && openable(t, [][]byte{record}, cryptopkg.Server) == 1 {
-			t.Fatal("a later join carries the first join's prefix")
+	// prefix, one per lane and key set. A join uses none an earlier one did,
+	// for the record that leaves the session before it either.
+	frames := r.frames(clientStream)
+	seenIn := map[string]int{}
+	for join := 1; join < len(joins); join++ {
+		for _, record := range frames[joins[join-1]:joins[join]] {
+			prefix := string(record[12:28])
+			if first, ok := seenIn[prefix]; ok && first != join {
+				t.Fatalf("join %d carries a prefix of join %d, in a record of %d bytes", join, first, len(record))
+			}
+			seenIn[prefix] = join
 		}
 	}
 }
