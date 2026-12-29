@@ -226,6 +226,9 @@ func openable(t *testing.T, frames [][]byte, role cryptopkg.Role) int {
 // What the room saw of a session stays shut to whoever later has the key:
 // only the handshake's own records open under it.
 func TestARecordedSessionDoesNotOpenWithTheRoomKey(t *testing.T) {
+	// Each echo waits for its answer, so it is one record at least each way.
+	// It is three on an idle machine, fewer where writes meet in one record.
+	const echoes = 40
 	for _, pinned := range []bool{false, true} {
 		r := newSessionRoom(t)
 		identity := testIdentity(1)
@@ -236,16 +239,16 @@ func TestARecordedSessionDoesNotOpenWithTheRoomKey(t *testing.T) {
 		}
 		socks := r.dial(transportData, pin, testClientDeviceID, nil)
 		echo := startEchoServer(t)
-		for range 20 {
+		for range echoes {
 			echoOnce(t, socks, echo, "olcrtc-shut")
 		}
 		clientFrames, serverFrames := r.frames(r.stream(1)), r.frames(serverStream)
 		// The client's hello stream, and the welcome: a handful, however
 		// much the session carried.
-		if n := openable(t, clientFrames, cryptopkg.Server); n == 0 || n > 4 || len(clientFrames) < 60 {
+		if n := openable(t, clientFrames, cryptopkg.Server); n == 0 || n > 4 || len(clientFrames) < echoes {
 			t.Fatalf("pinned %v: the room key opens %d of the client's %d records", pinned, n, len(clientFrames))
 		}
-		if n := openable(t, serverFrames, cryptopkg.Client); n == 0 || n > 6 || len(serverFrames) < 60 {
+		if n := openable(t, serverFrames, cryptopkg.Client); n == 0 || n > 6 || len(serverFrames) < echoes {
 			t.Fatalf("pinned %v: the room key opens %d of the server's %d records", pinned, n, len(serverFrames))
 		}
 	}
