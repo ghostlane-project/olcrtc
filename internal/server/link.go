@@ -83,7 +83,7 @@ func (s *Server) bringUpLink(ctx context.Context, cfg Config, cancel context.Can
 }
 
 func (s *Server) installSession() {
-	group := muxconn.NewPinGroupFrom(s.ring)
+	group := s.linkGroup(s.baseCtx)
 	pair, err := tunnelcore.NewSessionPairGrouped(s.ln, group, tunnelcore.ServerRole)
 	if pair == nil {
 		logger.Warnf("smux server init failed: %v", err)
@@ -107,7 +107,7 @@ func (s *Server) installControlSession(ctx context.Context) {
 		s.installPeerControlPlane(peerControl)
 		return
 	}
-	group := muxconn.NewPinGroupFrom(s.ring)
+	group := s.linkGroup(ctx)
 	conn, session, err := tunnelcore.NewControlSessionGrouped(s.ln, group, tunnelcore.ServerRole)
 	if err != nil {
 		logger.Warnf("control smux server init failed (peer-routing): %v", err)
@@ -218,7 +218,7 @@ func (s *Server) reinstallSessionFor(ctx context.Context, dead *smux.Session, re
 	s.sessMu.RUnlock()
 	// A fresh group per generation: the peer that comes back may hold
 	// another key than the one that left.
-	group := muxconn.NewPinGroupFrom(s.ring)
+	group := s.linkGroup(ctx)
 	replacement, err := tunnelcore.NewSessionPairGrouped(s.ln, group, tunnelcore.ServerRole)
 	if replacement == nil {
 		logger.Warnf("smux server re-init failed: %v", err)

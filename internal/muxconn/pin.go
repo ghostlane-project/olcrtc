@@ -71,6 +71,8 @@ type PinGroup struct {
 	pinned  atomic.Pointer[crypto.RingEntry]
 	pinOnce sync.Once
 	pinCh   chan struct{}
+	// agreed is the session the group's handshake agreed on (session.go).
+	agreed agreement
 
 	// bucketMu guards the trial-open bucket below.
 	bucketMu     sync.Mutex

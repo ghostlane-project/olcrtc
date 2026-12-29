@@ -36,6 +36,9 @@ func (c *Client) classifyHandshakeFailure(err error, conns ...*muxconn.Conn) err
 	if errors.Is(err, handshake.ErrProtocolVersion) {
 		return fmt.Errorf("%w: %w", ErrPeerProtocolMismatch, err)
 	}
+	if errors.Is(err, handshake.ErrServerUnproven) {
+		return err
+	}
 	if errors.Is(err, handshake.ErrRejected) {
 		if strings.Contains(err.Error(), rejectVersionReason) {
 			return fmt.Errorf("%w: %w", ErrPeerProtocolMismatch, err)

@@ -218,6 +218,13 @@ type Conn struct {
 	// only tests set it.
 	writeTimeout time.Duration
 
+	// marked is set once this conn has said, under the session keys, that
+	// its side has switched; leaving is the key set a client is leaving,
+	// which its next stream opens are preceded by a farewell under
+	// (session.go).
+	marked  atomic.Bool
+	leaving atomic.Pointer[crypto.KeySet]
+
 	// batch gathers small frames into shared records when the link asks for
 	// a write interval; nil sends every Write as its own record.
 	batch *batcher
@@ -396,33 +403,99 @@ func (c *Conn) PushOpened(record []byte) {
 	c.take(bufPtr)
 }
 
-// open decrypts one wire payload into a pooled buffer, pinning the group's
-// key on the first record any ring entry opens. A payload that does not open
-// is counted and nil returned.
+// open decrypts one wire payload into a pooled buffer under the group's keys
+// (session.go), pinning the group's room key on the first record any ring
+// entry opens. A payload that does not open is counted and nil returned, and
+// so is one that carries nothing for the stream.
 //
 // ai-generated: split out of Push as it was, for PushSession (olcrtc#49).
 func (c *Conn) open(ciphertext []byte) *[]byte {
 	bufPtr := acquireFrameBuf()
-	var (
-		pt  []byte
-		err error
-	)
-	if entry := c.group.Pinned(); entry != nil {
-		pt, err = entry.Keys.OpenInto(*bufPtr, ciphertext, c.aad)
-	} else {
-		// Pairing is still open: the first record any ring entry opens
-		// becomes the pin for this conn's whole group (data and control).
-		// ai-generated: the group tries the ring its source holds now, and
-		// pins under the source's lock (ring reload on SIGHUP).
-		pt, err = c.group.pair(*bufPtr, ciphertext, c.aad)
+	pt, kind, err := c.group.open(*bufPtr, ciphertext, c.aad)
+	if err == nil && kind != recordData {
+		releaseFrameBuf(bufPtr)
+		c.signalled(kind)
+		return nil
 	}
 	if err != nil {
 		releaseFrameBuf(bufPtr)
 		c.noteDecryptFailure(len(ciphertext), err)
 		return nil
 	}
+	if c.group.Switched() && c.group.agreed.answers.Load() {
+		c.answerSwitch()
+	}
 	*bufPtr = pt
 	return bufPtr
+}
+
+// signalled acts on a record that was for the session itself.
+func (c *Conn) signalled(kind recordKind) {
+	if kind == recordLeft {
+		c.group.peerLeft()
+		return
+	}
+	if c.group.agreed.answers.Load() {
+		c.answerSwitch()
+	}
+}
+
+// answerSwitch marks this conn's lane once, from the side that offered the
+// session: the client then closes its lane to the room key too.
+func (c *Conn) answerSwitch() {
+	if !c.marked.Load() {
+		c.Mark()
+	}
+}
+
+// Mark sends the peer one record with nothing in it under the session keys,
+// which closes this lane to the room key on its side. It goes on its own
+// goroutine and is not retried: the first record of real traffic does the
+// same.
+func (c *Conn) Mark() {
+	if c == nil || !c.group.Switched() || !c.marked.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		if c.closed.Load() || !c.canSendNow() {
+			return
+		}
+		record, err := c.group.Seal(nil, nil, c.aad)
+		if err == nil {
+			err = c.send(record)
+		}
+		if err != nil {
+			logger.Debugf("muxconn: switch marker not sent: %v", err)
+		}
+	}()
+}
+
+// SetLeaving has every stream open this conn writes from now on preceded by
+// a farewell under keys, the session keys this side held before. A client
+// sets it on the conn its next hello goes on; nil ends it.
+func (c *Conn) SetLeaving(keys *crypto.KeySet) {
+	if c != nil {
+		c.leaving.Store(keys)
+	}
+}
+
+// sendFarewell sends the farewell ahead of record when record opens a stream
+// and there is a session to leave.
+func (c *Conn) sendFarewell(record []byte) {
+	keys := c.leaving.Load()
+	if keys == nil {
+		return
+	}
+	if _, opens := openedStreams(record); !opens {
+		return
+	}
+	bye, err := keys.SealInto(nil, farewell, c.aad)
+	if err == nil {
+		err = c.send(bye)
+	}
+	if err != nil {
+		logger.Debugf("muxconn: farewell not sent: %v", err)
+	}
 }
 
 // take counts an opened record and queues it for Read.
@@ -452,11 +525,11 @@ func (c *Conn) ReorderStats() crypto.ReorderStats {
 	if c == nil {
 		return crypto.ReorderStats{}
 	}
-	entry := c.group.Pinned()
-	if entry == nil {
+	keys := c.group.sendKeys()
+	if keys == nil {
 		return crypto.ReorderStats{}
 	}
-	return entry.Keys.ReorderStats(c.aad)
+	return keys.ReorderStats(c.aad)
 }
 
 // noteReordering logs, at most once per decryptLogInterval, when records on
@@ -732,7 +805,8 @@ func (c *Conn) writeRecord(p []byte) (int, error) {
 	if err := c.awaitLink(); err != nil {
 		return 0, err
 	}
-	enc, err := c.group.Pinned().Keys.SealInto(nil, p, c.aad)
+	c.sendFarewell(p)
+	enc, err := c.group.Seal(nil, p, c.aad)
 	if err != nil {
 		return 0, fmt.Errorf("encrypt: %w", err)
 	}
@@ -767,6 +841,14 @@ func (c *Conn) awaitLink() error {
 	case <-c.closeCh:
 		return ErrClosed
 	}
+}
+
+// canSendNow asks the link once whether it takes data.
+func (c *Conn) canSendNow() bool {
+	if c.canSend != nil {
+		return c.canSend()
+	}
+	return c.ln.CanSend()
 }
 
 // waitSendReady blocks until the link accepts data, the conn closes, or

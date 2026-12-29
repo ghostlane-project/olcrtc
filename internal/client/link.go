@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"time"
@@ -10,7 +11,6 @@ import (
 
 	"github.com/openlibrecommunity/olcrtc/internal/handshake"
 	"github.com/openlibrecommunity/olcrtc/internal/logger"
-	"github.com/openlibrecommunity/olcrtc/internal/muxconn"
 	"github.com/openlibrecommunity/olcrtc/internal/roomhint"
 	"github.com/openlibrecommunity/olcrtc/internal/transport"
 	"github.com/openlibrecommunity/olcrtc/internal/tunnelcore"
@@ -85,8 +85,7 @@ func (c *Client) bringUpLink(ctx context.Context, cfg Config, cancel context.Can
 	// with nobody consuming it yet - a deadlock where the fix (reconnect)
 	// waits on the very handshake it needs to unstick.
 	c.goTracked(func() { link.WatchConnection(ctx) })
-	conn := muxconn.New(link, c.keys)
-	controlConn := muxconn.NewControl(link, c.keys)
+	conn, controlConn := c.newConns()
 	// ai-generated: write under sessMu. onData reads c.conn under sessMu.RLock from the transport's
 	// delivery goroutine, live from the moment link.Connect() above succeeded; an unlocked write here
 	// raced it.
@@ -102,13 +101,18 @@ func (c *Client) bringUpLink(ctx context.Context, cfg Config, cancel context.Can
 		}
 		return fmt.Errorf("create smux sessions: %w", err)
 	}
-	control, sessionID, peerID, err := openControlStream(ctx, pair.ControlSession, c.deviceID, c.claims)
-	if err != nil {
-		err = c.classifyHandshakeFailure(err, conn, controlConn)
+	opened := openSession(ctx, pair.ControlSession, c.deviceID, c.claims, handshake.DefaultTimeout, c.serverKey)
+	if opened.err != nil {
+		err = c.classifyHandshakeFailure(opened.err, conn, controlConn)
 		_ = pair.Close()
 		return fmt.Errorf("handshake: %w", err)
 	}
-	if err := confirmPeer(link, peerID); err != nil {
+	if err := c.adopt(conn, controlConn, opened.share); err != nil {
+		_ = pair.Close()
+		return err
+	}
+	control, sessionID := opened.stream, opened.sessionID
+	if err := confirmPeer(link, opened.peerID); err != nil {
 		_ = pair.Close()
 		return err
 	}
@@ -122,6 +126,8 @@ func (c *Client) bringUpLink(ctx context.Context, cfg Config, cancel context.Can
 	c.controlStrm = control
 	c.sessionID = sessionID
 	c.sessMu.Unlock()
+	conn.Mark()
+	controlConn.Mark()
 	c.signalSessionReady()
 	c.health.RecordSession(sessionID)
 	c.notifySessionOpen(sessionID)
@@ -156,19 +162,11 @@ func confirmPeer(link transport.Transport, peerID string) error {
 	return nil
 }
 
-func openControlStream(
-	ctx context.Context,
-	session *smux.Session,
-	deviceID string,
-	claims map[string]any,
-) (*smux.Stream, string, string, error) {
-	return openControlStreamTimeout(ctx, session, deviceID, claims, handshake.DefaultTimeout)
-}
-
-// openControlStreamTimeout sends the hellos and returns the stream the first
-// welcome came back on. timeout bounds two waits in turn: this side's path
-// taking the first hello, then the reply to it, with a hello again at every
-// helloResendInterval until then.
+// openSession sends the hellos and returns the stream the first welcome came
+// back on. timeout bounds two waits in turn: this side's path taking the
+// first hello, then the reply to it, with a hello again at every
+// helloResendInterval until then. With serverKey, only a welcome that proves
+// it counts.
 //
 // ai-generated: the two waits and openFirst (olcrtc#10). The first stream
 // opens only once the path takes its SYN (smux writes it before OpenStream
@@ -177,20 +175,21 @@ func openControlStream(
 // on a slow one. A window counted from the start lost those seconds to the
 // peer: every hello went out before a server whose bridge opened 8 s after
 // ours was up, and the client gave up seconds after it was.
-func openControlStreamTimeout(
+func openSession(
 	ctx context.Context,
 	session *smux.Session,
 	deviceID string,
 	claims map[string]any,
 	timeout time.Duration,
-) (*smux.Stream, string, string, error) {
+	serverKey ed25519.PublicKey,
+) helloResult {
 	race := &helloRace{
-		session: session, deviceID: deviceID, claims: claims,
+		session: session, deviceID: deviceID, claims: claims, serverKey: serverKey,
 		replies: make(chan helloResult, maxHelloAttempts),
 	}
 	first, err := race.openFirst(ctx, timeout)
 	if err != nil {
-		return nil, "", "", err
+		return helloResult{err: err}
 	}
 	race.deadline = time.Now().Add(timeout)
 	race.start(first)
@@ -200,12 +199,12 @@ func openControlStreamTimeout(
 		select {
 		case <-ctx.Done():
 			race.closeAllBut(nil)
-			return nil, "", "", fmt.Errorf("handshake client: %w", ctx.Err())
+			return helloResult{err: fmt.Errorf("handshake client: %w", ctx.Err())}
 		case <-resend.C:
 			race.resend()
 		case r := <-race.replies:
 			if result, done := race.settle(ctx, r); done {
-				return result.stream, result.sessionID, result.peerID, result.err
+				return result
 			}
 		}
 	}
@@ -216,6 +215,7 @@ type helloResult struct {
 	stream    *smux.Stream
 	sessionID string
 	peerID    string
+	share     *handshake.Share
 	err       error
 }
 
@@ -226,9 +226,13 @@ type helloRace struct {
 	deviceID string
 	claims   map[string]any
 	deadline time.Time
-	replies  chan helloResult
-	streams  []*smux.Stream
-	pending  int
+	// serverKey pins the server; unproven keeps that one stream was answered
+	// without its proof, to say so whatever the last stream ends with.
+	serverKey ed25519.PublicKey
+	unproven  error
+	replies   chan helloResult
+	streams   []*smux.Stream
+	pending   int
 }
 
 // openFirst opens the first hello's stream, waiting at most timeout for this
@@ -273,8 +277,12 @@ func (h *helloRace) start(stream *smux.Stream) {
 	h.pending++
 	_ = stream.SetDeadline(h.deadline)
 	go func() {
-		sessionID, peerID, err := handshake.Client(stream, h.deviceID, h.claims)
-		h.replies <- helloResult{stream: stream, sessionID: sessionID, peerID: peerID, err: err}
+		answer, err := handshake.Dial(stream, handshake.Offer{
+			DeviceID: h.deviceID, Claims: h.claims, ServerKey: h.serverKey,
+		})
+		h.replies <- helloResult{
+			stream: stream, sessionID: answer.SessionID, peerID: answer.PeerID, share: answer.Share, err: err,
+		}
 	}()
 }
 
@@ -310,6 +318,9 @@ func (h *helloRace) settle(ctx context.Context, r helloResult) (helloResult, boo
 		return r, true
 	}
 	_ = r.stream.Close()
+	if errors.Is(r.err, handshake.ErrServerUnproven) {
+		h.unproven = r.err
+	}
 	if ctx.Err() != nil {
 		h.closeAllBut(nil)
 		return helloResult{err: fmt.Errorf("handshake client: %w", ctx.Err())}, true
@@ -318,6 +329,9 @@ func (h *helloRace) settle(ctx context.Context, r helloResult) (helloResult, boo
 		return helloResult{}, false
 	}
 	h.closeAllBut(nil)
+	if h.unproven != nil {
+		r.err = h.unproven
+	}
 	return helloResult{err: fmt.Errorf("handshake client: %w", r.err)}, true
 }
 
@@ -688,8 +702,8 @@ func (c *Client) tryReopenSession(
 	cancel context.CancelFunc,
 	attempt int,
 ) roundResult {
-	conn := muxconn.New(c.ln, c.keys)
-	controlConn := muxconn.NewControl(c.ln, c.keys)
+	conn, controlConn := c.newConns()
+	c.leavePrevious(conn, controlConn)
 	c.sessMu.Lock()
 	oldConn, oldControlConn := c.conn, c.controlConn
 	c.conn, c.controlConn = conn, controlConn
@@ -710,10 +724,10 @@ func (c *Client) tryReopenSession(
 		}
 		return roundSilent
 	}
-	control, sessionID, peerID, err := openControlStreamTimeout(
-		run, pair.ControlSession, c.deviceID, c.claims, c.helloTimeout(),
+	opened := openSession(
+		run, pair.ControlSession, c.deviceID, c.claims, c.helloTimeout(), c.serverKey,
 	)
-	if err != nil {
+	if err := opened.err; err != nil {
 		classified := c.classifyHandshakeFailure(err, conn, controlConn)
 		if run.Err() == nil {
 			logger.Warnf("handshake on reconnect failed (attempt %d): %v", attempt, classified)
@@ -721,7 +735,13 @@ func (c *Client) tryReopenSession(
 		_ = pair.Close()
 		return handshakeOutcome(run, err, classified)
 	}
-	if err := confirmPeer(c.ln, peerID); err != nil {
+	if err := c.adopt(conn, controlConn, opened.share); err != nil {
+		logger.Warnf("handshake on reconnect failed (attempt %d): %v", attempt, err)
+		_ = pair.Close()
+		return roundSilent
+	}
+	control, sessionID := opened.stream, opened.sessionID
+	if err := confirmPeer(c.ln, opened.peerID); err != nil {
 		logger.Warnf("peer confirmation on reconnect failed (attempt %d): %v", attempt, err)
 		_ = pair.Close()
 		return roundSilent
@@ -743,6 +763,8 @@ func (c *Client) tryReopenSession(
 	c.controlStrm = control
 	c.sessionID = sessionID
 	c.sessMu.Unlock()
+	conn.Mark()
+	controlConn.Mark()
 	c.signalSessionReady()
 	c.failedRounds.Store(0)
 	c.health.RecordSession(sessionID)

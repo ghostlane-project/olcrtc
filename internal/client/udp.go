@@ -321,7 +321,7 @@ func (c *Client) forwardLocalUDP(
 		logger.Debugf("drop udp packet encode failed: %v", err)
 		return
 	}
-	enc, err := c.keys.SealInto(nil, wire, udpAAD())
+	enc, err := c.sealDatagram(wire)
 	if err != nil {
 		logger.Debugf("drop udp packet encrypt failed: %v", err)
 		return
@@ -339,7 +339,7 @@ func (c *Client) onDatagram(ciphertext []byte) {
 	if c.udpDisabled {
 		return
 	}
-	wire, err := c.keys.OpenInto(nil, ciphertext, udpAAD())
+	wire, err := c.openDatagram(ciphertext)
 	if err != nil {
 		logger.Debugf("drop udp datagram decrypt failed: %v", err)
 		return
@@ -499,7 +499,7 @@ func (c *Client) sendUDPFlowCloses(flowIDs []uint64) {
 		if err != nil {
 			continue
 		}
-		enc, err := c.keys.SealInto(nil, wire, udpAAD())
+		enc, err := c.sealDatagram(wire)
 		if err != nil {
 			continue
 		}
