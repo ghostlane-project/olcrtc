@@ -58,7 +58,7 @@ One parameter belongs to every transport:
 |---|---|---|
 | `server-key` | `crypto.server_key` | the server's public key, 64 hex chars. A client that knows the parameter takes only a server that proves this key. A client that does not know it skips it |
 
-Example: `olcrtc://jitsi?datachannel<server-key=<64 hex>>@<RoomID>#<EncryptionKey>$...`. Add it only when the room's server has an identity ([Server identity](configuration.md#server-identity)).
+Example: `olcrtc://jitsi?datachannel<server-key=<64 hex>>@<RoomID>#<EncryptionKey>$...`. The key may also stand behind the room key, `...#<EncryptionKey>%server-key=<64 hex>$...`, where the apps that do not know it read past it. Add it only when the room's server has an identity ([Server identity](configuration.md#server-identity)).
 
 ### datachannel
 

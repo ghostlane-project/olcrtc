@@ -19,6 +19,7 @@ import (
 	"github.com/openlibrecommunity/olcrtc/internal/auth"
 	authBitrix24 "github.com/openlibrecommunity/olcrtc/internal/auth/bitrix24"
 	authSaluteJazz "github.com/openlibrecommunity/olcrtc/internal/auth/salutejazz"
+	"github.com/openlibrecommunity/olcrtc/internal/crypto"
 )
 
 // ai-generated: the whole file (rooms for the local target: a fresh Jitsi
@@ -55,6 +56,21 @@ func NewKey() (string, error) {
 		return "", fmt.Errorf("random key: %w", err)
 	}
 	return hex.EncodeToString(raw[:]), nil
+}
+
+// NewIdentity returns the seed of a fresh server identity and its public
+// half, 64 lowercase hex each: what the server's config holds, and what the
+// clients are told.
+func NewIdentity() (string, string, error) {
+	seed, err := NewKey()
+	if err != nil {
+		return "", "", err
+	}
+	identity, err := crypto.ParseIdentity(seed)
+	if err != nil {
+		return "", "", fmt.Errorf("server identity: %w", err)
+	}
+	return seed, crypto.PublicHex(identity), nil
 }
 
 // NewChannel returns a fresh channel id, gate-<12 hex>. Two runs sharing a
@@ -360,8 +376,8 @@ func bitrix24Names(provider, room string) []string {
 // MUC host/<name>", and the id the telemost provider leaves bare when it
 // escapes the whole room URL into its API path); each half of a SaluteJazz
 // room, the code and the password, which a request or a log may carry
-// alone; the key and the channel id. Empty ones are left out. Feed them to
-// Scrub.
+// alone; the key, the channel id and the server's identity, whose public half
+// is no secret. Empty ones are left out. Feed them to Scrub.
 func (e Endpoint) Secrets() []string {
 	out := make([]string, 0, 5)
 	if e.Room != "" {
@@ -391,7 +407,7 @@ func (e Endpoint) Secrets() []string {
 	if owner := mtsLinkOwner(e.Provider, e.Room); owner != "" && !slices.Contains(out, owner) {
 		out = append(out, owner)
 	}
-	for _, s := range []string{e.Key, e.Channel} {
+	for _, s := range []string{e.Key, e.Channel, e.Identity} {
 		if s != "" {
 			out = append(out, s)
 		}

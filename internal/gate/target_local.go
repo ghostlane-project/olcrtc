@@ -506,7 +506,7 @@ func removePairFile(path string) {
 	}
 }
 
-// endpoint is a fresh room, key and channel for the pair.
+// endpoint is a fresh room, key, channel and server identity for the pair.
 func (t *LocalTarget) endpoint(ctx context.Context, p Pair) (Endpoint, error) {
 	room, err := t.room(ctx, p.Provider)
 	if err != nil {
@@ -528,8 +528,13 @@ func (t *LocalTarget) endpoint(ctx context.Context, p Pair) (Endpoint, error) {
 	if err != nil {
 		return Endpoint{}, err
 	}
+	identity, serverKey, err := NewIdentity()
+	if err != nil {
+		return Endpoint{}, err
+	}
 	// VP8FPS and VP8Batch are the app's vp8channel numbers.
 	return Endpoint{Provider: p.Provider, Transport: p.Transport, Room: room, Key: key, Channel: channel,
+		Identity: identity, ServerKey: serverKey,
 		ClientToken: t.clientToken(p.Provider),
 		DNS:         t.opts.DNS, VP8FPS: 60, VP8Batch: 64, DTLSProfile: t.opts.DTLSProfile, Withheld: withheld}, nil
 }
@@ -658,10 +663,13 @@ func (t *LocalTarget) secrets(ep Endpoint) []string {
 // provider account token for the server alone (WB Stream), empty for none.
 // vp8channel and seichannel take the app's options, and the UDP relay is on
 // so a client's UDP ASSOCIATE reaches the exit.
+//
+// The server proves the endpoint's identity, given in the config itself: one
+// restarted in its room is then the server its clients know.
 func RenderServerConfig(ep Endpoint, token string) string {
 	lines := []string{
 		"mode: srv", authLine(ep.Provider, token, ep.PairFile), roomLine(ep),
-		"crypto: { key: " + strconv.Quote(ep.Key) + " }",
+		cryptoLine(ep.Key, "identity", ep.Identity),
 		"net: { transport: " + ep.Transport + ", dns: " + strconv.Quote(ep.DNS) + " }",
 		"udp: { enabled: true }",
 	}
@@ -757,13 +765,24 @@ func roomLine(ep Endpoint) string {
 	return "room: { id: " + strconv.Quote(ep.Room) + ", channel: " + strconv.Quote(ep.Channel) + " }"
 }
 
+// cryptoLine is the config's crypto block: the room key, and name with its
+// value when there is one, a server's identity or a client's server_key.
+func cryptoLine(key, name, value string) string {
+	line := "crypto: { key: " + strconv.Quote(key)
+	if value != "" {
+		line += ", " + name + ": " + strconv.Quote(value)
+	}
+	return line + " }"
+}
+
 // RenderClientConfig writes the mode: cnc YAML for an endpoint: the same
-// auth, room, crypto, net and dtls lines as the server's, and a SOCKS
-// listener on loopback at socksPort. S8's relay client runs from it.
+// auth, room, net and dtls lines as the server's, the room key and the key of
+// the server to take, and a SOCKS listener on loopback at socksPort. S8's
+// relay client runs from it.
 func RenderClientConfig(ep Endpoint, socksPort int) string {
 	lines := []string{
 		"mode: cnc", authLine(ep.Provider, ep.ClientToken, ""), roomLine(ep),
-		"crypto: { key: " + strconv.Quote(ep.Key) + " }",
+		cryptoLine(ep.Key, "server_key", ep.ServerKey),
 		"net: { transport: " + ep.Transport + ", dns: " + strconv.Quote(ep.DNS) + " }",
 		"socks: { host: 127.0.0.1, port: " + strconv.Itoa(socksPort) + " }",
 	}

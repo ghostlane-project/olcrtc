@@ -32,6 +32,12 @@ func TestLinkTargetIsOnePairFromTheLink(t *testing.T) {
 	if !reflect.DeepEqual(ep, want) {
 		t.Fatalf("endpoint = %+v", ep)
 	}
+	l.ServerKey = strings.Repeat("2f", 32)
+	pinned, _, err := NewLinkTarget(l, load, "8.8.8.8:53").Open(
+		context.Background(), Pair{"telemost", "vp8channel"}, t.TempDir(), OpenOptions{})
+	if err != nil || pinned.ServerKey != l.ServerKey || pinned.Identity != "" {
+		t.Fatalf("endpoint of a link that names its server's key = %q (%v), want the link's", pinned.ServerKey, err)
+	}
 	_, _, err = lt.Open(context.Background(), Pair{"jitsi", "datachannel"}, t.TempDir(), OpenOptions{})
 	if !errors.Is(err, ErrPairNotCarried) {
 		t.Fatalf("a pair the link does not carry must be refused: %v", err)

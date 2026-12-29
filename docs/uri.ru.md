@@ -58,7 +58,7 @@ olcrtc://<Provider>?<Transport><key=value&key=value>@<RoomID>#<EncryptionKey>$<M
 |---|---|---|
 | `server-key` | `crypto.server_key` | открытый ключ сервера, 64 hex-символа. Клиент принимает только сервер, доказавший этот ключ. Клиент, не знающий параметра, пропускает его |
 
-Пример: `olcrtc://jitsi?datachannel<server-key=<64 hex>>@<RoomID>#<EncryptionKey>$...`. Добавляйте его, только когда у сервера комнаты есть идентичность ([Идентичность сервера](configuration.ru.md#идентичность-сервера)).
+Пример: `olcrtc://jitsi?datachannel<server-key=<64 hex>>@<RoomID>#<EncryptionKey>$...`. Ключ может стоять и за ключом комнаты, `...#<EncryptionKey>%server-key=<64 hex>$...`: там его пропускают приложения, которые о нём не знают. Добавляйте его, только когда у сервера комнаты есть идентичность ([Идентичность сервера](configuration.ru.md#идентичность-сервера)).
 
 ### datachannel
 

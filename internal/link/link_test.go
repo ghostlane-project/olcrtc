@@ -173,6 +173,53 @@ func TestParseOptionsFollowTheApp(t *testing.T) {
 	}
 }
 
+// TestParseServerKey: the server's public key stands behind the room key or
+// among the transport's options, as the app writes and reads it, and never in
+// the label or the device. A value that is no key refuses the line: a client
+// that went on without it would take any member for the server.
+func TestParseServerKey(t *testing.T) {
+	pin := hex64('9')
+	for in, device := range map[string]string{
+		"olcrtc://jitsi?datachannel@room#" + hex64('a') + "%server-key=" + pin + "$DE":                 "",
+		"olcrtc://jitsi?datachannel@room#" + hex64('a') + "%android-01%SERVER-KEY = " + pin + " $DE":   "android-01",
+		"olcrtc://jitsi?datachannel@room#" + hex64('a') + "%server-key=" + pin + "%dev%ice$DE":         "dev%ice",
+		"olcrtc://jitsi?datachannel<server-key=" + pin + ">@room#" + hex64('a') + "$DE":                "",
+		"olcrtc://jitsi?datachannel<fps=30&Server-Key=" + pin + ">@room#" + hex64('a') + "%dev$DE":     "dev",
+		"olcrtc://jitsi?datachannel<server-key=x>@room#" + hex64('a') + "%server-key=" + pin + "$DE":   "",
+		"olcrtc://jitsi?datachannel@room#" + hex64('a') + "%server-key=" + pin + "$DE%server-key=none": "",
+	} {
+		got, err := Parse(in)
+		if err != nil || got.ServerKey != pin || got.Key != hex64('a') || got.Device != device || got.Transport != "datachannel" {
+			t.Fatalf("Parse(%q) = %#v, %v, want the server key and device %q", in, got, err, device)
+		}
+		back, err := Parse(got.String())
+		if err != nil || back != got {
+			t.Fatalf("Parse(%q).String() = %q does not parse back: %v / %#v", in, got.String(), err, back)
+		}
+	}
+	for _, in := range []string{
+		"olcrtc://jitsi?datachannel@room#" + hex64('a') + "$100%server-key=" + pin,
+		"olcrtc://jitsi?datachannel@room#" + hex64('a') + "%server-key=$DE",
+	} {
+		if got, err := Parse(in); err != nil || got.ServerKey != "" {
+			t.Fatalf("Parse(%q) = %#v, %v, want a line that names no server key", in, got, err)
+		}
+	}
+	for _, in := range []string{
+		"olcrtc://jitsi?datachannel@room#" + hex64('a') + "%server-key=" + pin[:63] + "$DE",
+		"olcrtc://jitsi?datachannel@room#" + hex64('a') + "%server-key=" + hex64('g') + "$DE",
+		"olcrtc://jitsi?datachannel<server-key=never-in-an-error>@room#" + hex64('a'),
+	} {
+		got, err := Parse(in)
+		if !errors.Is(err, ErrMalformed) || got != (Link{}) {
+			t.Fatalf("Parse(%q) = %#v, %v, want ErrMalformed", in, got, err)
+		}
+		if strings.Contains(err.Error(), "never-in-an-error") || strings.Contains(err.Error(), "999") {
+			t.Fatalf("Parse error quotes the line: %q", err)
+		}
+	}
+}
+
 func TestStringRoundTrip(t *testing.T) {
 	l := Link{Provider: "telemost", Transport: "vp8channel", Room: "https://telemost.yandex.ru/j/1",
 		Key: hex64('d'), Label: "DE", VP8FPS: 60, VP8Batch: 64}

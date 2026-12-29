@@ -16,6 +16,7 @@ import (
 
 	"github.com/openlibrecommunity/olcrtc/internal/app/session"
 	"github.com/openlibrecommunity/olcrtc/internal/config"
+	"github.com/openlibrecommunity/olcrtc/internal/crypto"
 )
 
 // ai-generated: whole file, unit cover for the local target: its plan, its
@@ -37,6 +38,13 @@ debug: true
 `
 	if got := RenderServerConfig(ep, ""); got != want {
 		t.Fatalf("config:\n%s\nwant:\n%s", got, want)
+	}
+	// The identity the pair's server proves, beside the key; its public half is
+	// the client's and not in the server's config.
+	ep.Identity, ep.ServerKey = strings.Repeat("1e", 32), strings.Repeat("2f", 32)
+	named := strings.Replace(want, `" }`+"\nnet:", `", identity: "`+ep.Identity+`" }`+"\nnet:", 1)
+	if got := RenderServerConfig(ep, ""); got != named {
+		t.Fatalf("config of a server with an identity:\n%s\nwant:\n%s", got, named)
 	}
 	sei := RenderServerConfig(Endpoint{Provider: "jitsi", Transport: "seichannel", Room: "r", Key: key, DNS: "1.1.1.1:53"}, "")
 	if !strings.Contains(sei, "sei: { fps: 60, batch_size: 64, fragment_size: 900, ack_timeout_ms: 2000 }") ||
@@ -320,6 +328,15 @@ func TestLocalTargetEndpointsAreFreshPerPair(t *testing.T) {
 		}
 		if fresh := first.Room != second.Room; fresh != (p.Provider == "jitsi") {
 			t.Fatalf("%s: fresh room %t, want a fresh one on jitsi alone", p, fresh)
+		}
+		// Every server proves an identity of its own, and its clients are told
+		// the public half: a run shows on each provider that the proof passes.
+		identity, err := crypto.ParseIdentity(first.Identity)
+		if err != nil || first.ServerKey != crypto.PublicHex(identity) {
+			t.Fatalf("%s: server key %q is not the identity's public half (%v)", p, first.ServerKey, err)
+		}
+		if first.Identity == second.Identity {
+			t.Fatalf("%s: two servers of one identity", p)
 		}
 	}
 }

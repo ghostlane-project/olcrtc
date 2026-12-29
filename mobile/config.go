@@ -56,6 +56,9 @@ type runtimeConfig struct {
 	roomURL   string
 	channelID string
 	keyHex    string
+	// serverKey is the public key of the server to take; empty takes any
+	// member that holds the room key.
+	serverKey string
 	dnsServer string
 	// failoverRooms are the extra rooms a generation may move to when the
 	// one it is in ends; roomURL always comes first. The list may grow while
@@ -206,6 +209,20 @@ func (r *Runtime) SetKey(keyHex string) error {
 	}
 	r.mu.Lock()
 	r.defaults.keyHex = keyHex
+	r.mu.Unlock()
+	return nil
+}
+
+// SetServerKey sets the server's public key for future runs, 64 hex: the
+// client then takes only the member of the room that proves it for the server.
+// Empty takes any member that holds the room key.
+func (r *Runtime) SetServerKey(keyHex string) error {
+	keyHex = strings.TrimSpace(keyHex)
+	if keyHex != "" && validateKey(keyHex) != nil {
+		return fmt.Errorf("%w: the server key is not 64 hex characters", ErrInvalidConfig)
+	}
+	r.mu.Lock()
+	r.defaults.serverKey = keyHex
 	r.mu.Unlock()
 	return nil
 }
@@ -438,7 +455,7 @@ func (cfg runtimeConfig) clientConfig() client.Config {
 	return client.Config{
 		Transport: cfg.transport, Provider: cfg.provider, RoomURL: cfg.roomURL,
 		ChannelID: cfg.channelID, Engine: cfg.engine, URL: cfg.serviceURL, Token: cfg.engineToken,
-		ProviderToken: cfg.providerToken, KeyHex: cfg.keyHex,
+		ProviderToken: cfg.providerToken, KeyHex: cfg.keyHex, ServerKey: cfg.serverKey,
 		LocalAddr: net.JoinHostPort(cfg.socksHost, strconv.Itoa(cfg.socksPort)),
 		SOCKSUser: cfg.socksUser, SOCKSPass: cfg.socksPass,
 		DNSServer: cfg.dnsServer, DTLSProfile: cfg.dtlsProfile, Resolver: cfg.lookup(),

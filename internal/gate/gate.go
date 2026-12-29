@@ -37,6 +37,12 @@ type Endpoint struct {
 	Room      string // a URL or an id, as the provider wants it
 	Channel   string // peer-routing channel both ends set, fresh per local pair; empty = the room's default
 	Key       string
+	// Identity is the seed of the identity the pair's server proves, 64 hex,
+	// and ServerKey its public half, which the clients are told so that they
+	// take no other member of the room for the server. A link gives the second
+	// alone, or neither.
+	Identity  string
+	ServerKey string
 	DNS       string
 	VP8FPS    int
 	VP8Batch  int
