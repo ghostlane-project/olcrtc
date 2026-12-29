@@ -25,6 +25,7 @@ import (
 	"golang.org/x/crypto/hkdf"
 
 	"github.com/openlibrecommunity/olcrtc/internal/crypto"
+	"github.com/openlibrecommunity/olcrtc/internal/framing"
 )
 
 var updateVectors = flag.Bool("update-vectors", false, "rewrite testdata/v3_session.json")
@@ -130,7 +131,7 @@ func fixed(t *testing.T) fixedOffer {
 	must(t, err)
 	server, err := ecdh.X25519().NewPrivateKey(fill(0x22, 32))
 	must(t, err)
-	return fixedOffer{
+	f := fixedOffer{
 		offer: Offer{
 			DeviceID:  "device-0001",
 			challenge: "000102030405060708090a0b0c0d0e0f",
@@ -139,16 +140,17 @@ func fixed(t *testing.T) fixedOffer {
 		identity: ed25519.NewKeyFromSeed(fill(0x33, 32)),
 		server:   server,
 	}
+	_, err = f.offer.encode()
+	must(t, err)
+	return f
 }
 
 func buildVectors(t *testing.T) sessionVectors {
 	t.Helper()
 	f := fixed(t)
 	roomKey := fill(0x44, 32)
-	hello := Hello{
-		Version: ProtoVersion, Type: TypeHello, DeviceID: f.offer.DeviceID, Challenge: f.offer.challenge,
-		Eph: hex.EncodeToString(f.offer.private.PublicKey().Bytes()),
-	}
+	var hello Hello
+	must(t, json.Unmarshal(f.offer.hello, &hello))
 	welcome := Welcome{
 		Version: ProtoVersion, Type: TypeWelcome, SessionID: "session-0001", PeerID: "peer-0001",
 		Challenge: hello.Challenge,
@@ -158,12 +160,8 @@ func buildVectors(t *testing.T) sessionVectors {
 		share = Share{Shared: bytes.Clone(s.Shared), Salt: bytes.Clone(s.Salt)}
 		return true
 	}}
-	clientShare := f.offer.private.PublicKey().Bytes()
-	must(t, terms.answerShare(f.server, &hello, clientShare, &welcome))
-	challenge, err := hex.DecodeString(hello.Challenge)
-	must(t, err)
-	signed := transcript(challenge, clientShare, f.server.PublicKey().Bytes(),
-		welcome.SessionID, welcome.PeerID, hello.DeviceID)
+	must(t, terms.answerShare(f.server, f.offer.hello, hello.Eph, &welcome))
+	signed := transcript(f.offer.hello, f.server.PublicKey().Bytes(), welcome.SessionID, welcome.PeerID)
 	ikm := append(bytes.Clone(share.Shared), roomKey...)
 	c2s := expand(t, ikm, share.Salt, "olcrtc v3 session client-to-server")
 	s2c := expand(t, ikm, share.Salt, "olcrtc v3 session server-to-client")
@@ -203,7 +201,7 @@ func buildVectors(t *testing.T) sessionVectors {
 		Proof:          welcome.Proof,
 		ClientToServer: hex.EncodeToString(c2s),
 		ServerToClient: hex.EncodeToString(s2c),
-		Hello:          marshal(t, hello),
+		Hello:          string(f.offer.hello),
 		Welcome:        marshal(t, welcome),
 
 		ZeroShareHello:  marshal(t, zero),
@@ -233,25 +231,31 @@ func cases(t *testing.T, f fixedOffer, good Welcome) []vectorCase {
 		return "0" + text[1:]
 	}
 	other := ed25519.NewKeyFromSeed(fill(0x55, 32))
-	challenge, err := hex.DecodeString(good.Challenge)
-	must(t, err)
 	serverShare, err := hex.DecodeString(good.Eph)
 	must(t, err)
-	signed := transcript(challenge, f.offer.private.PublicKey().Bytes(), serverShare,
-		good.SessionID, good.PeerID, f.offer.DeviceID)
-	swapped := transcript(challenge, serverShare, f.offer.private.PublicKey().Bytes(),
-		good.SessionID, good.PeerID, f.offer.DeviceID)
+	sign := func(hello string) func(*Welcome) {
+		return func(w *Welcome) {
+			signed := transcript([]byte(hello), serverShare, good.SessionID, good.PeerID)
+			w.Proof = hex.EncodeToString(ed25519.Sign(f.identity, signed))
+		}
+	}
+	hello := string(f.offer.hello)
+	spaced := strings.Replace(hello, `"version":3`, `"version": 3`, 1)
+	claimed := strings.TrimSuffix(hello, "}") + `,"claims":{"plan":"other"}}`
+	if spaced == hello {
+		t.Fatal("the hello did not change")
+	}
 
 	welcomes := []struct{ name, welcome, pinned, unpinned string }{
 		{"the server's", marshal(t, good), "session", "session"},
 		{"no proof", change(func(w *Welcome) { w.Proof = "" }), "passed-over", "session"},
 		{"wrong proof", change(func(w *Welcome) { w.Proof = flip(w.Proof) }), "passed-over", "session"},
 		{"another identity", change(func(w *Welcome) {
+			signed := transcript(f.offer.hello, serverShare, w.SessionID, w.PeerID)
 			w.Proof = hex.EncodeToString(ed25519.Sign(other, signed))
 		}), "passed-over", "session"},
-		{"shares signed in the other order", change(func(w *Welcome) {
-			w.Proof = hex.EncodeToString(ed25519.Sign(f.identity, swapped))
-		}), "passed-over", "session"},
+		{"proof for a hello with other claims", change(sign(claimed)), "passed-over", "session"},
+		{"proof for a hello of other bytes", change(sign(spaced)), "passed-over", "session"},
 		{"session and peer id swapped", change(func(w *Welcome) {
 			w.SessionID, w.PeerID = w.PeerID, w.SessionID
 		}), "passed-over", "session"},
@@ -404,5 +408,108 @@ func TestDialAndAcceptAgree(t *testing.T) {
 	server := <-served
 	if !bytes.Equal(answer.Share.Shared, server.Shared) || !bytes.Equal(answer.Share.Salt, server.Salt) {
 		t.Fatal("the two ends derive from different material")
+	}
+}
+
+// onTheWay is a client's end whose hello edit may change before Accept, on
+// the far side, reads it.
+type onTheWay struct {
+	bytes.Buffer // what the server answered
+
+	t     *testing.T
+	edit  func(*Hello)
+	terms Terms
+}
+
+func (w *onTheWay) Write(frame []byte) (int, error) {
+	raw, err := readFrame(bytes.NewReader(frame))
+	must(w.t, err)
+	if w.edit != nil {
+		var h Hello
+		must(w.t, json.Unmarshal(raw, &h))
+		w.edit(&h)
+		raw = []byte(marshal(w.t, h))
+	}
+	var hello bytes.Buffer
+	must(w.t, framing.WriteBytes(&hello, raw, MaxMessageSize))
+	_, _, err = Accept(struct {
+		io.Reader
+		io.Writer
+	}{&hello, &w.Buffer}, func(string, map[string]any) (string, error) { return "s", nil }, w.terms)
+	must(w.t, err)
+	return len(frame), nil
+}
+
+// The proof is over the whole hello as the server read it: one that somebody
+// changed on the way is not this client's.
+func TestAProofIsForTheHelloAsItWasSent(t *testing.T) {
+	identity := ed25519.NewKeyFromSeed(fill(0x33, 32))
+	public, _ := identity.Public().(ed25519.PublicKey)
+	for name, edit := range map[string]func(*Hello){
+		"claims":          func(h *Hello) { h.Claims = map[string]any{"plan": "other"} },
+		"no claims":       func(h *Hello) { h.Claims = nil },
+		"device":          func(h *Hello) { h.DeviceID = "other" },
+		"nothing changed": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			way := &onTheWay{t: t, edit: edit, terms: Terms{Identity: identity, Agree: func(*Share) bool { return true }}}
+			answer, err := Dial(way, Offer{
+				DeviceID: "d", Claims: map[string]any{"plan": "mine"}, ServerKey: public,
+			})
+			if edit == nil {
+				must(t, err)
+				return
+			}
+			if !errors.Is(err, ErrServerUnproven) {
+				t.Fatalf("Dial() = %+v, %v", answer, err)
+			}
+		})
+	}
+}
+
+// Text that JSON does not carry as it is, here a device ID that is not UTF-8,
+// reads differently at the two ends. They agree all the same.
+func TestTheTwoEndsAgreeOnTheBytesOfTheHello(t *testing.T) {
+	identity := ed25519.NewKeyFromSeed(fill(0x33, 32))
+	public, _ := identity.Public().(ed25519.PublicKey)
+	var salt []byte
+	way := &onTheWay{t: t, terms: Terms{Identity: identity, Agree: func(s *Share) bool {
+		salt = bytes.Clone(s.Salt)
+		return true
+	}}}
+	answer, err := Dial(way, Offer{DeviceID: "phone \xff\xfe", ServerKey: public})
+	must(t, err)
+	if !bytes.Equal(answer.Share.Salt, salt) {
+		t.Fatal("the two ends derive from different material")
+	}
+}
+
+// With a pinned server nothing on the stream but its proven welcome is an
+// answer: not a broken message, nor one of another kind.
+func TestDialPassesOverWhatIsNoAnswer(t *testing.T) {
+	v := buildVectors(t)
+	f := fixed(t)
+	serverKey, err := crypto.ParseServerKey(v.ServerKey)
+	must(t, err)
+	offer := f.offer
+	offer.ServerKey = serverKey
+	for _, body := range []string{
+		`{"ve`,
+		`{"type":7}`,
+		`{"version":3,"type":"CLIENT_HELLO","challenge":"` + v.Challenge + `"}`,
+		`{"version":3,"type":"SOMETHING","challenge":"` + v.Challenge + `"}`,
+		`{"version":3,"type":"SERVER_WELCOME","session_id":7,"challenge":"` + v.Challenge + `"}`,
+	} {
+		var replies bytes.Buffer
+		must(t, writeFrame(&replies, json.RawMessage(v.Welcome)))
+		var first bytes.Buffer
+		must(t, framing.WriteBytes(&first, []byte(body), MaxMessageSize))
+		answer, err := Dial(struct {
+			io.Reader
+			io.Writer
+		}{io.MultiReader(&first, &replies), io.Discard}, offer)
+		if err != nil || answer.SessionID != v.SessionID {
+			t.Errorf("after %s: %+v, %v", body, answer, err)
+		}
 	}
 }

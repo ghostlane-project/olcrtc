@@ -54,6 +54,7 @@ type Offer struct {
 
 	challenge string
 	private   *ecdh.PrivateKey // the hello's own, dropped with the offer
+	hello     []byte           // the message as it was sent
 }
 
 // Answer is what a welcome gave the client.
@@ -103,13 +104,14 @@ func parseShare(private *ecdh.PrivateKey, peerHex string) ([]byte, []byte, error
 }
 
 // transcript is the prefix, then each part as its length, four bytes big
-// endian, and its bytes: the challenge, the client's share, the server's
-// share, the session ID, the peer ID and the device ID.
-func transcript(challenge, clientShare, serverShare []byte, sessionID, peerID, deviceID string) []byte {
+// endian, and its bytes: the hello, the server's share, the session ID and
+// the peer ID. The hello is the JSON body of the message as it went over the
+// wire, not its fields as an end has read them: so everything the client said
+// is in it, its challenge, its share, its device and its claims, and two ends
+// that read a text differently still have the same bytes.
+func transcript(hello, serverShare []byte, sessionID, peerID string) []byte {
 	out := []byte(transcriptPrefix)
-	for _, part := range [][]byte{
-		challenge, clientShare, serverShare, []byte(sessionID), []byte(peerID), []byte(deviceID),
-	} {
+	for _, part := range [][]byte{hello, serverShare, []byte(sessionID), []byte(peerID)} {
 		out = binary.BigEndian.AppendUint32(out, uint32(len(part))) //nolint:gosec // bounded by MaxMessageSize
 		out = append(out, part...)
 	}
@@ -138,11 +140,7 @@ func (o *Offer) share(w *Welcome) (*Share, error) {
 	if err != nil {
 		return nil, unproven(err)
 	}
-	challenge, err := hex.DecodeString(o.challenge)
-	if err != nil {
-		return nil, fmt.Errorf("challenge: %w", err)
-	}
-	signed := transcript(challenge, o.private.PublicKey().Bytes(), serverShare, w.SessionID, w.PeerID, o.DeviceID)
+	signed := transcript(o.hello, serverShare, w.SessionID, w.PeerID)
 	if o.ServerKey != nil {
 		proof, err := hex.DecodeString(w.Proof)
 		if err != nil || len(o.ServerKey) != ed25519.PublicKeySize || !ed25519.Verify(o.ServerKey, signed, proof) {
@@ -154,37 +152,31 @@ func (o *Offer) share(w *Welcome) (*Share, error) {
 	return &Share{Shared: shared, Salt: salt[:]}, nil
 }
 
-// agree answers the hello's key share, if it has one of the right shape: the
-// welcome gets a share of its own, and a proof from a server with an
+// agree answers the hello's key share, eph, if it has one of the right shape:
+// the welcome gets a share of its own, and a proof from a server with an
 // identity. A hello with anything else in eph is an earlier release's. An
-// error is a share nobody honest sends.
-func (t Terms) agree(h *Hello, w *Welcome) error {
-	if t.Agree == nil || len(h.Eph) != hex.EncodedLen(shareSize) {
+// error is a share nobody honest sends. Hello is the message as it was read.
+func (t Terms) agree(hello []byte, eph string, w *Welcome) error {
+	if t.Agree == nil || len(eph) != hex.EncodedLen(shareSize) {
 		return nil
 	}
-	clientShare, err := hex.DecodeString(h.Eph)
-	if err != nil {
+	if _, err := hex.DecodeString(eph); err != nil {
 		return nil //nolint:nilerr // not a key share
 	}
 	private, err := newShare()
 	if err != nil {
 		return err
 	}
-	return t.answerShare(private, h, clientShare, w)
+	return t.answerShare(private, hello, eph, w)
 }
 
-func (t Terms) answerShare(private *ecdh.PrivateKey, h *Hello, clientShare []byte, w *Welcome) error {
-	shared, _, err := parseShare(private, h.Eph)
+func (t Terms) answerShare(private *ecdh.PrivateKey, hello []byte, eph string, w *Welcome) error {
+	shared, _, err := parseShare(private, eph)
 	if err != nil {
 		return err
 	}
-	challenge, err := hex.DecodeString(h.Challenge)
-	if err != nil {
-		clear(shared)
-		return ErrChallengeRequired
-	}
 	serverShare := private.PublicKey().Bytes()
-	signed := transcript(challenge, clientShare, serverShare, w.SessionID, w.PeerID, h.DeviceID)
+	signed := transcript(hello, serverShare, w.SessionID, w.PeerID)
 	salt := sha256.Sum256(signed)
 	share := &Share{Shared: shared, Salt: salt[:]}
 	defer share.Wipe()

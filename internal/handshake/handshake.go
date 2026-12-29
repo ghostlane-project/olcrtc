@@ -132,10 +132,10 @@ func Client(rw io.ReadWriter, deviceID string, claims map[string]any) (string, s
 // its own. The Answer's Share is what the session's keys derive from, or nil
 // from a server that offered none.
 //
-// With offer.ServerKey set, a welcome that does not prove the holder of that
-// key is not this server's: it is skipped as another client's reply is, and
-// the wait goes on. When it ends, the error says the server did not prove
-// itself.
+// With offer.ServerKey set, only a welcome that proves the holder of that key
+// is an answer. Whatever else comes on the stream is skipped as another
+// client's reply is, and the wait goes on. When it ends, the error says why
+// the last of them was not taken.
 func Dial(rw io.ReadWriter, offer Offer) (Answer, error) {
 	var err error
 	if offer.challenge == "" {
@@ -151,20 +151,35 @@ func Dial(rw io.ReadWriter, offer Offer) (Answer, error) {
 	return exchangeHello(rw, &offer)
 }
 
-// exchangeHello sends the hello of offer and reads until a reply to it.
-func exchangeHello(rw io.ReadWriter, offer *Offer) (Answer, error) {
+// encode is the body of the offer's hello, which the offer keeps: what the
+// server signs is that very message (transcript).
+func (o *Offer) encode() ([]byte, error) {
 	hello := Hello{
 		Version:   ProtoVersion,
 		Type:      TypeHello,
-		DeviceID:  offer.DeviceID,
-		Challenge: offer.challenge,
-		Claims:    offer.Claims,
+		DeviceID:  o.DeviceID,
+		Challenge: o.challenge,
+		Claims:    o.Claims,
 	}
-	if offer.private != nil {
-		hello.Eph = hex.EncodeToString(offer.private.PublicKey().Bytes())
+	if o.private != nil {
+		hello.Eph = hex.EncodeToString(o.private.PublicKey().Bytes())
 	}
-	if err := writeFrame(rw, hello); err != nil {
-		return Answer{}, fmt.Errorf("send hello: %w", err)
+	body, err := json.Marshal(hello)
+	if err != nil {
+		return nil, fmt.Errorf("encode hello: %w", err)
+	}
+	o.hello = body
+	return body, nil
+}
+
+// exchangeHello sends the hello of offer and reads until a reply to it.
+func exchangeHello(rw io.ReadWriter, offer *Offer) (Answer, error) {
+	hello, err := offer.encode()
+	if err != nil {
+		return Answer{}, err
+	}
+	if err := framing.WriteBytes(rw, hello, MaxMessageSize); err != nil {
+		return Answer{}, fmt.Errorf("send hello: handshake: %w", err)
 	}
 
 	var passed error // why a reply to this hello was passed over
@@ -185,7 +200,10 @@ func exchangeHello(rw io.ReadWriter, offer *Offer) (Answer, error) {
 
 // readReply reads one frame. Matched ends the exchange, with the answer or
 // with why there is none. A frame that is not this hello's answer is not
-// matched; its error, if any, says why it was passed over.
+// matched; its error, if any, says why it was passed over. With a pinned
+// server only its proven welcome is an answer: anyone holding the room key
+// can put a rejection, or anything else, on the stream before the server has
+// answered.
 func readReply(rw io.Reader, offer *Offer) (Answer, bool, error) {
 	raw, err := readFrame(rw)
 	if err != nil {
@@ -196,8 +214,9 @@ func readReply(rw io.Reader, offer *Offer) (Answer, bool, error) {
 		Type      MsgType `json:"type"`
 		Challenge string  `json:"challenge"`
 	}
+	anyones := offer.ServerKey == nil
 	if err := json.Unmarshal(raw, &probe); err != nil {
-		return Answer{}, true, fmt.Errorf("parse reply: %w", err)
+		return Answer{}, anyones, fmt.Errorf("parse reply: %w", err)
 	}
 	if probe.Challenge != offer.challenge {
 		return Answer{}, false, nil
@@ -207,22 +226,18 @@ func readReply(rw io.Reader, offer *Offer) (Answer, bool, error) {
 	case TypeWelcome:
 		return parseWelcome(raw, offer)
 	case TypeReject:
-		// A rejection carries no proof. With a pinned server it does not
-		// end the wait, or anyone holding the room key could turn a
-		// client away before the server has answered.
-		reject := parseReject(raw, offer.challenge)
-		return Answer{}, offer.ServerKey == nil, reject
+		return Answer{}, anyones, parseReject(raw, offer.challenge)
 	case TypeHello:
-		return Answer{}, true, fmt.Errorf("%w: got %q", ErrUnexpectedMessage, probe.Type)
+		return Answer{}, anyones, fmt.Errorf("%w: got %q", ErrUnexpectedMessage, probe.Type)
 	default:
-		return Answer{}, true, fmt.Errorf("%w: got %q", ErrUnexpectedMessage, probe.Type)
+		return Answer{}, anyones, fmt.Errorf("%w: got %q", ErrUnexpectedMessage, probe.Type)
 	}
 }
 
 func parseWelcome(raw []byte, offer *Offer) (Answer, bool, error) {
 	var w Welcome
 	if err := json.Unmarshal(raw, &w); err != nil {
-		return Answer{}, true, fmt.Errorf("parse welcome: %w", err)
+		return Answer{}, offer.ServerKey == nil, fmt.Errorf("parse welcome: %w", err)
 	}
 	if w.Version != ProtoVersion {
 		return Answer{}, offer.ServerKey == nil, fmt.Errorf("%w: server v%d, client v%d",
@@ -313,7 +328,7 @@ func Accept(rw io.ReadWriter, auth AuthFunc, terms Terms) (Hello, string, error)
 	}
 	// The session's keys are with the caller before the welcome is written:
 	// the client may seal under them as soon as it has read it.
-	if err := terms.agree(&h, &welcome); err != nil {
+	if err := terms.agree(raw, h.Eph, &welcome); err != nil {
 		_ = writeFrame(rw, Reject{
 			Version: ProtoVersion, Type: TypeReject,
 			Reason: "invalid key share", Challenge: h.Challenge,
