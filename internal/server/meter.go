@@ -109,9 +109,13 @@ type StatsBody struct {
 	// named one (a network failure names none).
 	//
 	// ai-generated: the field (vkteams v0.18.0, reason codes).
-	Reason string                    `json:"reason,omitempty"`
-	Keys   map[string]StatsDirection `json:"keys"`
-	Total  StatsDirection            `json:"total"`
+	Reason string `json:"reason,omitempty"`
+	// ServerKey is the public half of the identity this process proves itself
+	// with (crypto.PublicHex), for the operator's agent to hand to clients;
+	// absent for a server without one.
+	ServerKey string                    `json:"server_key,omitempty"`
+	Keys      map[string]StatsDirection `json:"keys"`
+	Total     StatsDirection            `json:"total"`
 	// PairDropped counts records dropped unopened because the group that
 	// receives them had spent its trial opens; absent while zero.
 	PairDropped uint64 `json:"pair_dropped,omitempty"`
@@ -133,15 +137,17 @@ func (m *meter) snapshot() StatsBody {
 // statsHandler serves GET /stats with the current snapshot as JSON. link and
 // reason are read per request - the carrier state at the moment the agent
 // asked, not at the moment the listener was bound - and must not be nil.
-// The reason is reported only while the link is not up.
+// The reason is reported only while the link is not up. serverKey is the
+// process's own for as long as it runs, empty for a server without an identity.
 //
 // ai-generated: the link and reason parameters and the StatsBody fields they
 // fill.
-func (m *meter) statsHandler(link func() LinkState, reason func() string) http.Handler {
+func (m *meter) statsHandler(link func() LinkState, reason func() string, serverKey string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/stats", func(w http.ResponseWriter, _ *http.Request) {
 		body := m.snapshot()
 		body.Link = link()
+		body.ServerKey = serverKey
 		body.PairDropped = muxconn.PairDropped()
 		if body.Link != LinkUp {
 			body.Reason = reason()

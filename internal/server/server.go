@@ -294,13 +294,22 @@ func checkStatsListen(addr string, allow bool) error {
 	return fmt.Errorf("%w: %q", ErrStatsNotLoopback, addr)
 }
 
+// statsHandler is this server's GET /stats.
+func (s *Server) statsHandler() http.Handler {
+	serverKey := ""
+	if s.identity != nil {
+		serverKey = crypto.PublicHex(s.identity)
+	}
+	return s.meter.statsHandler(s.LinkState, auth.LastReason, serverKey)
+}
+
 // serveStats exposes per-key byte totals on a loopback endpoint an operator's
 // agent polls. Best effort: a bind failure logs and leaves the meter in
 // memory only, never blocking the tunnel. The listener closes with ctx.
 func (s *Server) serveStats(ctx context.Context, addr string) {
 	statsSrv := &http.Server{
 		Addr:              addr,
-		Handler:           s.meter.statsHandler(s.LinkState, auth.LastReason),
+		Handler:           s.statsHandler(),
 		ReadHeaderTimeout: statsReadHeaderTimeout,
 	}
 	go func() {

@@ -1,11 +1,15 @@
 package server
 
 import (
+	"bytes"
+	"crypto/ed25519"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"testing"
+
+	cryptopkg "github.com/openlibrecommunity/olcrtc/internal/crypto"
 )
 
 func TestMeterAttributesPerKeyAndTotals(t *testing.T) {
@@ -49,7 +53,7 @@ func TestStatsHandlerServesContractJSON(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/stats", http.NoBody)
-	m.statsHandler(func() LinkState { return LinkUp }, noReason).ServeHTTP(rec, req)
+	m.statsHandler(func() LinkState { return LinkUp }, noReason, "").ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d", rec.Code)
@@ -78,7 +82,7 @@ func TestStatsHandlerReportsTheLinkState(t *testing.T) {
 
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodGet, "/stats", http.NoBody)
-			m.statsHandler(func() LinkState { return state }, noReason).ServeHTTP(rec, req)
+			m.statsHandler(func() LinkState { return state }, noReason, "").ServeHTTP(rec, req)
 
 			var body StatsBody
 			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
@@ -114,6 +118,38 @@ func TestStatsHandlerReportsTheLinkState(t *testing.T) {
 // noReason is a reason source that has none.
 func noReason() string { return "" }
 
+// TestStatsHandlerNamesTheServersKey pins the field an operator's agent reads
+// to tell clients which server to trust: the public half of the identity this
+// very process proves itself with, whatever its link is doing, and no field at
+// all for a server without one.
+func TestStatsHandlerNamesTheServersKey(t *testing.T) {
+	identity := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{1}, ed25519.SeedSize))
+	for name, tc := range map[string]struct {
+		identity ed25519.PrivateKey
+		want     string
+	}{
+		"with an identity": {identity, strconv.Quote(cryptopkg.PublicHex(identity))},
+		"without one":      {nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &Server{meter: newMeter(), identity: tc.identity}
+			rec := httptest.NewRecorder()
+			s.statsHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/stats", http.NoBody))
+			var raw map[string]json.RawMessage
+			if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+				t.Fatalf("bad json: %v (%s)", err, rec.Body.String())
+			}
+			got, present := raw["server_key"]
+			if string(got) != tc.want || present != (tc.want != "") {
+				t.Fatalf("server_key = %s, want %s (%s)", got, tc.want, rec.Body.String())
+			}
+			if raw["keys"] == nil || raw["total"] == nil || raw["link"] == nil {
+				t.Fatalf("the other fields moved: %s", rec.Body.String())
+			}
+		})
+	}
+}
+
 // TestStatsHandlerReportsTheReasonOnlyWhileTheLinkIsNotUp pins the reason
 // field an operator's agent reads beside link: a refused join's bounded code
 // while the server is connecting or down, never while it is up, and absent
@@ -134,7 +170,7 @@ func TestStatsHandlerReportsTheReasonOnlyWhileTheLinkIsNotUp(t *testing.T) {
 		m := newMeter()
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/stats", http.NoBody)
-		m.statsHandler(func() LinkState { return tc.state }, func() string { return tc.reason }).ServeHTTP(rec, req)
+		m.statsHandler(func() LinkState { return tc.state }, func() string { return tc.reason }, "").ServeHTTP(rec, req)
 		var raw map[string]json.RawMessage
 		if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
 			t.Fatalf("bad json: %v (%s)", err, rec.Body.String())
