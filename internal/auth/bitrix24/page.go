@@ -78,7 +78,9 @@ func askPage(
 		read.r = body
 		return read
 	})
-	if err != nil && errors.Is(context.Cause(ctx), errStalled) {
+	// Without an error too: a server may answer the goodbye of a try that was
+	// given up by ending the body, and the part it had sent reads as whole.
+	if errors.Is(context.Cause(ctx), errStalled) {
 		return reply{}, true, fmt.Errorf("%w: %s: %w", ErrUnreachable, stepPage, errStalled)
 	}
 	return got, read.broke, err

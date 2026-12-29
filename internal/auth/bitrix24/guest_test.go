@@ -5,6 +5,7 @@ package bitrix24
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -89,6 +90,39 @@ func TestAPageThatAlwaysStallsIsGivenUp(t *testing.T) {
 	_, err := issue(t, p, fakeRoomID)
 	checkClass(t, err, "unreachable")
 	counts(t, f, pageTries, 0, 0, 0)
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type readFunc func([]byte) (int, error)
+
+func (f readFunc) Read(p []byte) (int, error) { return f(p) }
+
+// A server may answer the goodbye of a request that was given up by ending the
+// body as if it were whole.
+func TestAPageThatEndsWhenGivenUpIsAskedAgain(t *testing.T) {
+	t.Parallel()
+	asked := 0
+	client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		asked++
+		body := io.Reader(strings.NewReader("whole"))
+		if asked == 1 {
+			body = io.MultiReader(strings.NewReader("part"), readFunc(func([]byte) (int, error) {
+				<-r.Context().Done()
+				return 0, io.EOF
+			}))
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body), Request: r}, nil
+	})}
+	status, body, err := LoadPage(context.Background(), client, 50*time.Millisecond,
+		func(ctx context.Context) (*http.Request, error) {
+			return http.NewRequestWithContext(ctx, http.MethodGet, "https://example.com/", http.NoBody)
+		})
+	if err != nil || status != http.StatusOK || string(body) != "whole" || asked != 2 {
+		t.Fatalf("status %d, body %q, %d tries, %v", status, body, asked, err)
+	}
 }
 
 func TestAPageThatBreaksOffIsAskedAgain(t *testing.T) {
