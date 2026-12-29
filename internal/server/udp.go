@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/openlibrecommunity/olcrtc/internal/crypto"
 	"github.com/openlibrecommunity/olcrtc/internal/logger"
+	"github.com/openlibrecommunity/olcrtc/internal/muxconn"
 	"github.com/openlibrecommunity/olcrtc/internal/protect"
 	"github.com/openlibrecommunity/olcrtc/internal/transport"
 	"github.com/openlibrecommunity/olcrtc/internal/tunnelcore"
@@ -64,9 +64,9 @@ type serverUDPFlow struct {
 	conn      net.Conn
 	endpoint  udpwire.Endpoint
 	sessionID string
-	// entry is the ring entry this flow's peer pinned; replies are sealed
-	// under it, so a flow always answers in the key that opened it.
-	entry     *crypto.RingEntry
+	// group is the pin group this flow's peer was in; replies are sealed
+	// under its keys, so a flow always answers in the key that opened it.
+	group     *muxconn.PinGroup
 	bytesIn   atomic.Uint64
 	bytesOut  atomic.Uint64
 	closeOnce sync.Once
@@ -84,15 +84,15 @@ func (s *Server) handleDatagram(peerID string, ciphertext []byte) {
 	if s.udpDisabled {
 		return
 	}
-	entry := s.pinnedDatagramEntry(peerID)
-	if entry == nil {
+	group := s.datagramGroup(peerID)
+	if group == nil {
 		// A datagram can only follow the handshake that pins the peer's key;
 		// before that it cannot belong to an authenticated peer, so there is
 		// nothing to try it against.
 		logger.Debugf("drop udp datagram before key pairing")
 		return
 	}
-	wire, err := entry.Keys.OpenInto(nil, ciphertext, udpAAD())
+	wire, err := group.Open(nil, ciphertext, udpAAD())
 	if err != nil {
 		logger.Debugf("drop udp datagram decrypt failed: %v", err)
 		return
@@ -113,7 +113,7 @@ func (s *Server) handleDatagram(peerID string, ciphertext []byte) {
 		logger.Debugf("drop udp datagram without authenticated session")
 		return
 	}
-	flow, err := s.getOrCreateUDPFlow(key, frame.Endpoint, sessionID, entry)
+	flow, err := s.getOrCreateUDPFlow(key, frame.Endpoint, sessionID, group)
 	if err != nil {
 		logger.Debugf("drop udp flow create failed target=%s:%d err=%v",
 			frame.Endpoint.Host, frame.Endpoint.Port, err)
@@ -135,7 +135,7 @@ func (s *Server) getOrCreateUDPFlow(
 	key serverUDPKey,
 	endpoint udpwire.Endpoint,
 	sessionID string,
-	entry *crypto.RingEntry,
+	group *muxconn.PinGroup,
 ) (*serverUDPFlow, error) {
 	s.udpMu.Lock()
 	if flow := s.udpFlows[key]; flow != nil {
@@ -164,7 +164,7 @@ func (s *Server) getOrCreateUDPFlow(
 		conn:      conn,
 		endpoint:  endpoint,
 		sessionID: sessionID,
-		entry:     entry,
+		group:     group,
 	}
 	flow.touch(time.Now())
 	s.udpMu.Lock()
@@ -388,7 +388,7 @@ func (s *Server) readUDPFlow(flow *serverUDPFlow) {
 			Endpoint: flow.endpoint,
 			Payload:  buf[:n],
 		}
-		if s.sendUDPFrame(flow.key.peerID, flow.entry, frame) {
+		if s.sendUDPFrame(flow.key.peerID, flow.group, frame) {
 			flow.bytesOut.Add(uint64(n))
 		}
 	}
@@ -398,19 +398,19 @@ func (flow *serverUDPFlow) touch(now time.Time) {
 	_ = flow.conn.SetReadDeadline(now.Add(udpFlowIdleTimeout))
 }
 
-// sendUDPFrame seals frame under entry, the ring entry the flow's peer
-// pinned, and sends it back over the datagram lane.
-func (s *Server) sendUDPFrame(peerID string, entry *crypto.RingEntry, frame udpwire.Frame) bool {
+// sendUDPFrame seals frame under the keys of group, the one the flow's peer
+// was in, and sends it back over the datagram lane.
+func (s *Server) sendUDPFrame(peerID string, group *muxconn.PinGroup, frame udpwire.Frame) bool {
 	wire, err := udpwire.Encode(frame)
 	if err != nil {
 		logger.Debugf("udp relay encode response failed: %v", err)
 		return false
 	}
-	if entry == nil {
+	if group == nil {
 		logger.Debugf("udp relay response without pinned key dropped")
 		return false
 	}
-	enc, err := entry.Keys.SealInto(nil, wire, udpAAD())
+	enc, err := group.Seal(nil, wire, udpAAD())
 	if err != nil {
 		logger.Debugf("udp relay encrypt response failed: %v", err)
 		return false
@@ -518,11 +518,11 @@ func (s *Server) udpSessionID(peerID string) string {
 	return ps.sid()
 }
 
-// pinnedDatagramEntry returns the ring entry pinned by peerID's group ("" is
+// datagramGroup returns peerID's pin group, once its key is pinned ("" is
 // the single-link group), or nil while pairing is still open. Datagrams
 // always follow the handshake that pins the key, so nil means the sender is
 // not an authenticated peer.
-func (s *Server) pinnedDatagramEntry(peerID string) *crypto.RingEntry {
+func (s *Server) datagramGroup(peerID string) *muxconn.PinGroup {
 	s.sessMu.RLock()
 	group := s.group
 	if peerID != "" {
@@ -532,10 +532,10 @@ func (s *Server) pinnedDatagramEntry(peerID string) *crypto.RingEntry {
 		}
 	}
 	s.sessMu.RUnlock()
-	if group == nil {
+	if group == nil || group.Pinned() == nil {
 		return nil
 	}
-	return group.Pinned()
+	return group
 }
 
 // resolveUDPTarget turns a flow's endpoint into what dialUDPFlow dials,

@@ -33,6 +33,8 @@ var (
 	ErrCryptoKeyConflict = errors.New("crypto.key and crypto.key_file cannot both be set")
 	// ErrCryptoKeyFileEmpty is returned when crypto.key_file points to an empty file.
 	ErrCryptoKeyFileEmpty = errors.New("crypto key file is empty")
+	// ErrCryptoIdentityConflict is returned when both inline and file-backed identities are configured.
+	ErrCryptoIdentityConflict = errors.New("crypto.identity and crypto.identity_file cannot both be set")
 	// ErrCryptoKeysConflict is returned when a key ring is combined with a single key or with itself.
 	ErrCryptoKeysConflict = errors.New(
 		"crypto.keys or crypto.keys_file cannot be combined with crypto.key, crypto.key_file or each other")
@@ -155,6 +157,12 @@ type Crypto struct {
 	// key or key_file.
 	Keys     []string `yaml:"keys"`
 	KeysFile string   `yaml:"keys_file"` // one key per line, # comments allowed
+	// Identity is a server's Ed25519 seed, 64 hex; IdentityFile keeps it in
+	// a file, written on the first start when there is none. ServerKey is a
+	// client's copy of the public half: it then takes no other server.
+	Identity     string `yaml:"identity"`
+	IdentityFile string `yaml:"identity_file"`
+	ServerKey    string `yaml:"server_key"`
 }
 
 // Net groups network and transport selection.
@@ -418,7 +426,18 @@ func resolveCrypto(configPath string, crypto Crypto) (Crypto, error) {
 		return Crypto{}, err
 	}
 
-	return Crypto{Key: key, Keys: keys}, nil
+	identityFile := crypto.IdentityFile
+	if identityFile != "" {
+		if crypto.Identity != "" {
+			return Crypto{}, ErrCryptoIdentityConflict
+		}
+		identityFile = keysFilePath(configPath, identityFile)
+	}
+
+	return Crypto{
+		Key: key, Keys: keys,
+		Identity: crypto.Identity, IdentityFile: identityFile, ServerKey: crypto.ServerKey,
+	}, nil
 }
 
 func resolveKey(configPath string, crypto Crypto) (string, error) {
@@ -562,6 +581,12 @@ func ApplySettings(dst session.Config, s Settings) session.Config {
 	if len(s.Crypto.Keys) > 0 {
 		dst.KeysHex = s.Crypto.Keys
 	}
+	// The identity has one source, so settings that name one replace the
+	// other rather than add to it.
+	if s.Crypto.Identity != "" || s.Crypto.IdentityFile != "" {
+		dst.IdentityHex, dst.IdentityFile = s.Crypto.Identity, s.Crypto.IdentityFile
+	}
+	dst.ServerKeyHex = overlay(dst.ServerKeyHex, s.Crypto.ServerKey)
 
 	dst.SOCKSHost = overlay(dst.SOCKSHost, s.SOCKS.Host)
 	dst.SOCKSPort = overlay(dst.SOCKSPort, s.SOCKS.Port)

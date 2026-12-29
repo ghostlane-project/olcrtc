@@ -193,6 +193,12 @@ func TestEndpointSecretsNameEverythingALogMustLose(t *testing.T) {
 	if got := ep.Secrets(); !slices.Equal(got, slices.Concat(want, ep.Withheld)) {
 		t.Fatalf("Secrets = %v, want the withheld addresses last", got)
 	}
+	// The seed the pair's server proves itself with is its secret, and the
+	// public half, which every client of a server holds, is not.
+	ep.Withheld, ep.Identity, ep.ServerKey = nil, strings.Repeat("1e", 32), strings.Repeat("2f", 32)
+	if got := ep.Secrets(); !slices.Equal(got, append(slices.Clone(want), ep.Identity)) {
+		t.Fatalf("Secrets = %v, want the server's identity among them and not its public half", got)
+	}
 	bare := Endpoint{Room: "fake-wb-room-1", Key: key}
 	if got := bare.Secrets(); !slices.Equal(got, []string{"fake-wb-room-1", key}) {
 		t.Fatalf("Secrets of a bare room = %v", got)

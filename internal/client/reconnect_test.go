@@ -718,7 +718,9 @@ func TestOnlyARefusalEndsTheRound(t *testing.T) {
 		// outranks it, since the refusal came from someone who is there.
 		// ai-generated: the field and the last three cases (port of #39).
 		empty bool
-		want  roundResult
+		// pinned says the client knows its server's key.
+		pinned bool
+		want   roundResult
 	}{
 		{name: "rejected", err: handshake.ErrRejected, want: roundRefused},
 		{name: "protocol version", err: handshake.ErrProtocolVersion, want: roundRefused},
@@ -729,6 +731,12 @@ func TestOnlyARefusalEndsTheRound(t *testing.T) {
 		{name: "empty room", err: errRigGateClosed, empty: true, want: roundEmpty},
 		{name: "empty room and a refusal", err: handshake.ErrRejected, empty: true, want: roundRefused},
 		{name: "peer there but silent", err: errRigGateClosed, want: roundSilent},
+		// Nobody but the server decides about a client that knows its key,
+		// and a refusal does not say whose it is.
+		{name: "rejected, pinned", err: handshake.ErrRejected, pinned: true, want: roundSilent},
+		{name: "protocol version, pinned", err: handshake.ErrProtocolVersion, pinned: true, want: roundSilent},
+		{name: "unproven, pinned", err: handshake.ErrServerUnproven, pinned: true, want: roundSilent},
+		{name: "empty room, pinned", err: errRigGateClosed, empty: true, pinned: true, want: roundEmpty},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wrapped := fmt.Errorf("handshake client: %w", tc.err)
@@ -736,14 +744,14 @@ func TestOnlyARefusalEndsTheRound(t *testing.T) {
 			if tc.empty {
 				classified = fmt.Errorf("%w: %w", ErrNoPeer, wrapped)
 			}
-			if got := handshakeOutcome(live, wrapped, classified); got != tc.want {
+			if got := handshakeOutcome(live, tc.pinned, wrapped, classified); got != tc.want {
 				t.Fatalf("handshakeOutcome(%v) = %v, want %v", tc.err, got, tc.want)
 			}
 		})
 	}
 	stopped, cancel := context.WithCancel(context.Background())
 	cancel()
-	if got := handshakeOutcome(stopped, handshake.ErrRejected, handshake.ErrRejected); got != roundStopped {
+	if got := handshakeOutcome(stopped, false, handshake.ErrRejected, handshake.ErrRejected); got != roundStopped {
 		t.Fatalf("handshakeOutcome() after a takeover = %v, want roundStopped", got)
 	}
 }

@@ -3,6 +3,7 @@ package server
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"net"
@@ -63,10 +64,13 @@ type Server struct {
 	// ring holds every key a peer may pair under, replaced in place by a key
 	// ring reload (reload.go); group is the pin group of the current
 	// single-link session generation (nil in peer routing).
-	ring  *muxconn.RingSource
-	group *muxconn.PinGroup
-	pair  *tunnelcore.SessionPair
-	conn  *muxconn.Conn
+	ring *muxconn.RingSource
+	// identity signs each welcome's key agreement; nil for a server without
+	// one (session.go).
+	identity ed25519.PrivateKey
+	group    *muxconn.PinGroup
+	pair     *tunnelcore.SessionPair
+	conn     *muxconn.Conn
 	// reloadMu serves one key ring reload at a time (reload.go).
 	reloadMu sync.Mutex
 
@@ -146,6 +150,10 @@ type Config struct {
 	RoomURL   string
 	ChannelID string
 	KeyHex    string
+	// Identity is the server's identity, which its welcomes are signed with so
+	// that a client that knows the public half takes no other server's; nil
+	// for none.
+	Identity ed25519.PrivateKey
 	// Keys is a ring of 64-hex keys the server accepts a peer under; the key
 	// that opens a peer's first record is pinned for that peer. Empty means
 	// the single KeyHex.
@@ -224,7 +232,8 @@ func Run(ctx context.Context, cfg Config) error {
 		onTraffic = func(string, string, uint64, uint64) {}
 	}
 	s := &Server{
-		ring: muxconn.NewRingSource(ring), authHook: hook, onOpen: onOpen, onClose: onClose, onTraffic: onTraffic,
+		identity: cfg.Identity,
+		ring:     muxconn.NewRingSource(ring), authHook: hook, onOpen: onOpen, onClose: onClose, onTraffic: onTraffic,
 		dnsServer: cfg.DNSServer, resolver: tunnelcore.Resolver(cfg.Resolver, cfg.DNSServer),
 		socksProxyAddr: cfg.SOCKSProxyAddr, socksProxyPort: cfg.SOCKSProxyPort,
 		socksProxyUser: cfg.SOCKSProxyUser, socksProxyPass: cfg.SOCKSProxyPass,
@@ -285,13 +294,22 @@ func checkStatsListen(addr string, allow bool) error {
 	return fmt.Errorf("%w: %q", ErrStatsNotLoopback, addr)
 }
 
+// statsHandler is this server's GET /stats.
+func (s *Server) statsHandler() http.Handler {
+	serverKey := ""
+	if s.identity != nil {
+		serverKey = crypto.PublicHex(s.identity)
+	}
+	return s.meter.statsHandler(s.LinkState, auth.LastReason, serverKey)
+}
+
 // serveStats exposes per-key byte totals on a loopback endpoint an operator's
 // agent polls. Best effort: a bind failure logs and leaves the meter in
 // memory only, never blocking the tunnel. The listener closes with ctx.
 func (s *Server) serveStats(ctx context.Context, addr string) {
 	statsSrv := &http.Server{
 		Addr:              addr,
-		Handler:           s.meter.statsHandler(s.LinkState, auth.LastReason),
+		Handler:           s.statsHandler(),
 		ReadHeaderTimeout: statsReadHeaderTimeout,
 	}
 	go func() {

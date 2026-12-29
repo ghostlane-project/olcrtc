@@ -221,6 +221,7 @@ func (s *Server) getOrCreatePeerControlSession(peerID string) *peerSession {
 			return nil
 		}
 		peer = newPeerSession(peerID, true, muxconn.NewPinGroupFrom(s.ring))
+		s.watchPeerGroup(peerID, peer.group)
 	}
 	conn := muxconn.NewPeerControlUnboundGrouped(s.ln, peer.group, peerID)
 	if conn == nil {
@@ -356,8 +357,14 @@ func (s *Server) onPeerData(peerID string, data []byte) {
 // ai-generated: the whole function (olcrtc#49).
 func (s *Server) restartPeer(peer *peerSession, record []byte) {
 	logger.Infof("server: peer %s started its session over - replacing the one it left", peer.peerID)
-	s.endPeer(peer, "restarted", false)
-	next := s.peerSessionIn(peer.peerID, peer.group)
+	s.endPeer(peer, closeReasonRestarted, false)
+	group := peer.group
+	// A hello under the room key is a new agreement: a group that switched
+	// to the old session's keys keeps only its pin.
+	if group.Switched() {
+		group = group.Fresh()
+	}
+	next := s.peerSessionIn(peer.peerID, group)
 	if next == nil {
 		return
 	}
@@ -421,6 +428,7 @@ func (s *Server) peerSessionIn(peerID string, carried *muxconn.PinGroup) *peerSe
 	if peer == nil {
 		_, needsControl := s.ln.(transport.PeerControlPlane)
 		peer = newPeerSession(peerID, needsControl, group)
+		s.watchPeerGroup(peerID, group)
 		s.peerSessions[peerID] = peer
 	}
 	if !peer.attachData(conn, session) {
@@ -450,7 +458,7 @@ func (s *Server) acceptPeerHandshake(ctx context.Context, peer *peerSession) {
 			return
 		}
 		_ = stream.SetDeadline(time.Now().Add(handshake.DefaultTimeout))
-		hello, sessionID, err := handshake.Server(stream, s.authHook, s.localPeerID())
+		hello, sessionID, err := handshake.Accept(stream, s.authHook, s.terms(peer.group))
 		_ = stream.SetDeadline(time.Time{})
 		if err != nil {
 			_ = stream.Close()
@@ -560,7 +568,7 @@ func (s *Server) establishPeerSession(peer *peerSession) bool {
 	ctx := s.streamContext()
 	// ai-generated: answerHello, not acceptHandshake, which reinstalls peer
 	// routing for a failure (olcrtc#49).
-	stream, result, ok := s.answerHello(ctx, session)
+	stream, result, ok := s.answerHello(ctx, session, peer.group)
 	if !ok {
 		s.removePeer(peer, "handshake failed")
 		return false

@@ -138,9 +138,24 @@ Within version 5 a sender may keep several messages in flight at once. A hello a
 `smux` runs on top of the encrypted `muxconn`. The first smux stream is occupied by the handshake and the control protocol:
 
 ```text
-CLIENT_HELLO(challenge) -> SERVER_WELCOME(challenge, authenticated peer ID)
+CLIENT_HELLO(challenge, eph) -> SERVER_WELCOME(challenge, authenticated peer ID, eph, proof)
 CONTROL_PING <-> CONTROL_PONG
 ```
+
+### Session keys and the server's proof
+
+The fields `eph` and `proof` are additive: an end that does not know them ignores them. `eph` is a fresh X25519 public key, new for every hello and every welcome. `proof` is present when the server has an identity (`crypto.identity`): an Ed25519 signature over
+
+```text
+"olcrtc v3 welcome\n" || for each of hello, server eph, session_id, peer_id:
+                          length (4 bytes, big endian) || bytes
+```
+
+where `hello` is the JSON body of the CLIENT_HELLO exactly as it was sent, without its length, and the server's `eph` is the 32 raw bytes. So the proof covers everything the client said: its challenge, its `eph`, its device and its claims. Both ends derive the session's two directional keys with HKDF-SHA256 from `ikm = X25519 secret || room key`, `salt = SHA-256(the bytes above)` and the labels `olcrtc v3 session client-to-server` and `olcrtc v3 session server-to-client`. Records keep their layout. An all-zero shared secret is refused.
+
+The server holds the keys before it writes the welcome. The client switches to them when it has read the welcome, and says so at once with an empty record on each of its smux lanes. The server switches at the first record it opens under them. From its switch an end seals under the session keys and takes no record under the room key, on any lane (data, control, datagram), so another holder of the key cannot write into the session, end it or start it over. What is still on its way under the room key then is dropped: keepalives, window updates and hellos sent again. No datagram goes or comes before the session is up. A client that rejoins under the same identity first sends a one-byte record under the keys it is leaving, and the server builds a new session at once. A client that lost its keys (a restarted process) is taken back once the old session has been silent for 12 seconds, or when liveness ends it. A client draws new sender prefixes at every join, for the room key and for that one-byte record.
+
+Test vectors for other implementations are in `internal/handshake/testdata/v3_session.json`.
 
 If the control pong does not arrive several times in a row, the runtime rebuilds the smux session or hands control to the failover supervisor.
 

@@ -97,6 +97,7 @@ func configureMobile(rt *mobile.Runtime, ep Endpoint) (func(), error) {
 		{"transport", rt.SetTransport(ep.Transport)},
 		{"room", rt.SetRoom(ep.Room)},
 		{"key", rt.SetKey(ep.Key)},
+		{"server key", rt.SetServerKey(ep.ServerKey)},
 		{"dns", rt.SetDNS(ep.DNS)},
 		{"socks host", rt.SetSocksListenHost(mobileSocksHost)},
 		{"vp8", rt.SetVP8Options(cmp.Or(ep.VP8FPS, appVP8FPS), cmp.Or(ep.VP8Batch, appVP8Batch))},

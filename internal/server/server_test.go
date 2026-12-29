@@ -813,7 +813,7 @@ func TestAcceptHandshakeReturnsResultWithoutTouchingServerFields(t *testing.T) {
 		_, _, _ = handshake.Client(stream, "device-A", nil)
 	}()
 
-	stream, res, ok := s.acceptHandshake(context.Background(), serverSess)
+	stream, res, ok := s.acceptHandshake(context.Background(), serverSess, nil)
 	if !ok {
 		t.Fatal("acceptHandshake() failed")
 	}

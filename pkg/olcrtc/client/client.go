@@ -86,15 +86,19 @@ type TrafficConfig struct {
 
 // Config holds all client tunnel capabilities.
 type Config struct {
-	Transport        string
-	Provider         string
-	RoomURL          string
-	ChannelID        string
-	Engine           string
-	URL              string
-	Token            string
-	ProviderToken    string
-	KeyHex           string
+	Transport     string
+	Provider      string
+	RoomURL       string
+	ChannelID     string
+	Engine        string
+	URL           string
+	Token         string
+	ProviderToken string
+	KeyHex        string
+	// ServerKey is the server's public key, 64 hex. With it the client takes
+	// only the member of the room that proves it for the server; empty, any
+	// member that holds the room key.
+	ServerKey        string
 	LocalAddr        string
 	SOCKSUser        string
 	SOCKSPass        string
@@ -172,7 +176,7 @@ func toClientConfig(cfg Config) internalclient.Config {
 	return internalclient.Config{
 		Transport: cfg.Transport, Provider: cfg.Provider, RoomURL: cfg.RoomURL,
 		ChannelID: cfg.ChannelID, Engine: cfg.Engine, URL: cfg.URL, Token: cfg.Token,
-		ProviderToken: cfg.ProviderToken, KeyHex: cfg.KeyHex, LocalAddr: cfg.LocalAddr,
+		ProviderToken: cfg.ProviderToken, KeyHex: cfg.KeyHex, ServerKey: cfg.ServerKey, LocalAddr: cfg.LocalAddr,
 		SOCKSUser: cfg.SOCKSUser, SOCKSPass: cfg.SOCKSPass, DNSServer: cfg.DNSServer,
 		DTLSProfile: cfg.DTLSProfile,
 		Resolver:    cfg.Resolver, TransportOptions: toTransportOptions(cfg.TransportOptions),

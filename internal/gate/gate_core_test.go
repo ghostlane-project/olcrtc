@@ -87,12 +87,12 @@ func TestRegisterRefusesAnEmptyOrRepeatedID(t *testing.T) {
 
 func TestEndpointNeverPrintsRoomOrKey(t *testing.T) {
 	ep := Endpoint{Provider: "jitsi", Transport: "datachannel", Room: "https://meet.example.invalid/fake-gate-room",
-		Key: strings.Repeat("0f", 32), DNS: "192.0.2.53:53", VP8FPS: 60, VP8Batch: 64}
+		Key: strings.Repeat("0f", 32), Identity: strings.Repeat("1e", 32), DNS: "192.0.2.53:53", VP8FPS: 60, VP8Batch: 64}
 	values := map[string]any{"endpoint": ep, "env": Env{Endpoint: ep}}
 	for _, verb := range []string{"%v", "%+v", "%s", "%#v"} {
 		for what, v := range values {
 			out := fmt.Sprintf(verb, v)
-			if strings.Contains(out, "fake-gate-room") || strings.Contains(out, "0f0f") {
+			if strings.Contains(out, "fake-gate-room") || strings.Contains(out, "0f0f") || strings.Contains(out, "1e1e") {
 				t.Fatalf("%s of an %s leaks a secret: %s", verb, what, out)
 			}
 			if !strings.Contains(out, "jitsi/datachannel") || !strings.Contains(out, "<room>") {

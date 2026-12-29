@@ -65,6 +65,13 @@ func TestCLIConfigMirrorsTheEndpoint(t *testing.T) {
 	if cfg.DTLSProfile != "" {
 		t.Fatalf("an endpoint with no profile asks for %q", cfg.DTLSProfile)
 	}
+	if cfg.ServerKey != "" {
+		t.Fatalf("an endpoint with no server key pins %q", cfg.ServerKey)
+	}
+	ep.Identity, ep.ServerKey = strings.Repeat("1e", 32), strings.Repeat("2f", 32)
+	if got := cliConfig(ep).ServerKey; got != ep.ServerKey {
+		t.Fatalf("server key = %q, want the endpoint's", got)
+	}
 	ep.DTLSProfile = "chrome-linux-138-compat-v1"
 	if got := string(cliConfig(ep).DTLSProfile); got != ep.DTLSProfile {
 		t.Fatalf("dtls profile = %q, want the endpoint's %q", got, ep.DTLSProfile)

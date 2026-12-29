@@ -129,6 +129,10 @@ const (
 type memoryRoom struct {
 	mu      sync.Mutex
 	streams map[*memoryStream]struct{}
+	// joined is the streams in the order they joined; tap sees every frame
+	// sent into the room.
+	joined []*memoryStream
+	tap    func(from *memoryStream, data []byte)
 }
 
 func (r *memoryRoom) connectedCount() int {
@@ -251,11 +255,17 @@ type memoryStream struct {
 	// only the control-stream liveness timeout can detect it. Used to prove
 	// the dead-link detection window is governed by the liveness timeout.
 	blackhole bool
-	reconnect func()
-	ended     func(string)
-	track     webrtc.TrackLocal
-	trackCB   func(*webrtc.TrackRemote, *webrtc.RTPReceiver)
-	pending   [][]byte
+	// delay holds back every frame this stream sends.
+	delay time.Duration
+	// id and onPeerData are set in a room that routes peers: the receiver
+	// is told who sent a frame.
+	id         string
+	onPeerData func(string, []byte)
+	reconnect  func()
+	ended      func(string)
+	track      webrtc.TrackLocal
+	trackCB    func(*webrtc.TrackRemote, *webrtc.RTPReceiver)
+	pending    [][]byte
 
 	// Video-track plumbing. Until AddVideoTrack or
 	// SetVideoTrackHandler is called the embedded *webrtc.PeerConnection
@@ -318,10 +328,13 @@ func (s *memoryStream) Send(data []byte) error {
 		s.mu.Unlock()
 		return nil
 	}
+	delay := s.delay
 	s.mu.Unlock()
+	time.Sleep(delay)
 
 	payload := append([]byte(nil), data...)
 	s.room.mu.Lock()
+	tap := s.room.tap
 	peers := make([]*memoryStream, 0, len(s.room.streams))
 	for peer := range s.room.streams {
 		if peer != s {
@@ -329,8 +342,15 @@ func (s *memoryStream) Send(data []byte) error {
 		}
 	}
 	s.room.mu.Unlock()
+	if tap != nil {
+		tap(s, payload)
+	}
 
 	for _, peer := range peers {
+		if peer.onPeerData != nil && peer.isConnected() {
+			peer.onPeerData(s.id, bytes.Clone(payload))
+			continue
+		}
 		peer.deliver(payload)
 	}
 	return nil
@@ -635,6 +655,7 @@ func registerMemoryProvider(t *testing.T) (string, *memoryRoom) {
 		stream := newMemoryStream(room, cfg.OnData)
 		room.mu.Lock()
 		room.streams[stream] = struct{}{}
+		room.joined = append(room.joined, stream)
 		room.mu.Unlock()
 		return stream, nil
 	})
@@ -662,6 +683,7 @@ func registerMemoryProviderAs(t *testing.T, name string) {
 		stream := newMemoryStream(room, cfg.OnData)
 		room.mu.Lock()
 		room.streams[stream] = struct{}{}
+		room.joined = append(room.joined, stream)
 		room.mu.Unlock()
 		return stream, nil
 	})

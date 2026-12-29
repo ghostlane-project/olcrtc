@@ -13,6 +13,7 @@ import (
 	"github.com/openlibrecommunity/olcrtc/internal/framing"
 	"github.com/openlibrecommunity/olcrtc/internal/handshake"
 	"github.com/openlibrecommunity/olcrtc/internal/logger"
+	"github.com/openlibrecommunity/olcrtc/internal/muxconn"
 	"github.com/openlibrecommunity/olcrtc/internal/runtime"
 	"github.com/openlibrecommunity/olcrtc/internal/transport"
 	"github.com/openlibrecommunity/olcrtc/internal/tunnelcore"
@@ -94,6 +95,11 @@ func (s *Server) handleAcceptError(ctx context.Context, session *smux.Session, e
 	if contextDone(ctx) {
 		return true
 	}
+	// A session that was replaced while its accept was waiting ends the
+	// accept, and says nothing about the one that runs now.
+	if s.replaced(session) {
+		return false
+	}
 	hadSession := s.handshakeReady()
 	logger.Infof("server: AcceptStream(data) error - reinstalling session: %v", err)
 	s.reinstallSession(ctx, session)
@@ -134,8 +140,9 @@ type handshakeResult struct {
 func (s *Server) acceptHandshake(
 	ctx context.Context,
 	session *smux.Session,
+	group *muxconn.PinGroup,
 ) (*smux.Stream, handshakeResult, bool) {
-	stream, result, ok := s.answerHello(ctx, session)
+	stream, result, ok := s.answerHello(ctx, session, group)
 	if !ok && ctx.Err() == nil {
 		tunnelcore.ResetPeer(s.ln)
 		s.reinstallSession(ctx, session)
@@ -153,6 +160,7 @@ func (s *Server) acceptHandshake(
 func (s *Server) answerHello(
 	ctx context.Context,
 	session *smux.Session,
+	group *muxconn.PinGroup,
 ) (*smux.Stream, handshakeResult, bool) {
 	const maxStaleRetries = 3
 	for retry := 0; retry <= maxStaleRetries; retry++ {
@@ -164,7 +172,7 @@ func (s *Server) answerHello(
 			return nil, handshakeResult{}, false
 		}
 		_ = stream.SetDeadline(time.Now().Add(handshake.DefaultTimeout))
-		hello, sessionID, err := handshake.Server(stream, s.authHook, s.localPeerID())
+		hello, sessionID, err := handshake.Accept(stream, s.authHook, s.terms(group))
 		_ = stream.SetDeadline(time.Time{})
 		if err != nil {
 			_ = stream.Close()
@@ -193,7 +201,7 @@ func (s *Server) localPeerID() string {
 }
 
 func (s *Server) acceptSingletonHandshake(ctx context.Context, session *smux.Session) bool {
-	stream, result, ok := s.acceptHandshake(ctx, session)
+	stream, result, ok := s.acceptHandshake(ctx, session, s.currentGroup())
 	if !ok {
 		return false
 	}

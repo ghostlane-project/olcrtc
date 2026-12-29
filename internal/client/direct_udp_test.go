@@ -44,6 +44,7 @@ func newDirectUDPTestClient(t *testing.T, rules *route.Rules, lookup protect.Loo
 	c := newDirectTestClient(t, rules, lookup)
 	c.ln = lane
 	c.udpFlows = map[uint64]clientUDPFlow{}
+	withTestSession(t, c)
 	return c, lane
 }
 

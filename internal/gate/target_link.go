@@ -55,7 +55,7 @@ func (t *LinkTarget) Open(_ context.Context, p Pair, _ string, _ OpenOptions) (E
 		return Endpoint{}, nil, fmt.Errorf("%w: the link carries %s, not %s", ErrPairNotCarried, own, p)
 	}
 	return Endpoint{
-		Provider: t.l.Provider, Transport: t.l.Transport, Room: t.l.Room, Key: t.l.Key,
+		Provider: t.l.Provider, Transport: t.l.Transport, Room: t.l.Room, Key: t.l.Key, ServerKey: t.l.ServerKey,
 		DNS: t.dns, VP8FPS: t.l.VP8FPS, VP8Batch: t.l.VP8Batch, DTLSProfile: t.dtls,
 	}, func() {}, nil
 }

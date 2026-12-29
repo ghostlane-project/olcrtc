@@ -74,7 +74,7 @@ func (cliClient) Name() string { return cliFlavour }
 func cliConfig(ep Endpoint) client.Config {
 	cfg := client.Config{
 		Transport: ep.Transport, Provider: ep.Provider, RoomURL: ep.Room, ChannelID: ep.Channel,
-		KeyHex: ep.Key, LocalAddr: "127.0.0.1:0", DNSServer: ep.DNS, DeviceID: "gate-cli",
+		KeyHex: ep.Key, ServerKey: ep.ServerKey, LocalAddr: "127.0.0.1:0", DNSServer: ep.DNS, DeviceID: "gate-cli",
 		DTLSProfile: engine.DTLSProfile(ep.DTLSProfile), ProviderToken: ep.ClientToken,
 	}
 	switch ep.Transport {

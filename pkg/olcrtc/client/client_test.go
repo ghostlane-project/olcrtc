@@ -23,7 +23,7 @@ func TestConfigMapping(t *testing.T) {
 	cfg := Config{
 		Transport: "seichannel", Provider: "wbstream", RoomURL: "room", ChannelID: "channel",
 		Engine: "livekit", URL: "wss://example", Token: "engine-token",
-		ProviderToken: "provider-token", KeyHex: "key", LocalAddr: "127.0.0.1:1080",
+		ProviderToken: "provider-token", KeyHex: "key", ServerKey: "server-key", LocalAddr: "127.0.0.1:1080",
 		SOCKSUser: "user", SOCKSPass: "pass", DNSServer: "dns", Resolver: resolver,
 		TransportOptions: options,
 		Liveness:         LivenessConfig{Interval: time.Second, Timeout: 2 * time.Second, Failures: 3},
@@ -40,6 +40,7 @@ func TestConfigMapping(t *testing.T) {
 	if got.Transport != "seichannel" || got.Provider != "wbstream" || got.RoomURL != "room" ||
 		got.ChannelID != "channel" || got.Engine != "livekit" || got.URL != "wss://example" ||
 		got.Token != "engine-token" || got.ProviderToken != "provider-token" || got.KeyHex != "key" ||
+		got.ServerKey != "server-key" ||
 		got.LocalAddr != "127.0.0.1:1080" || got.SOCKSUser != "user" || got.SOCKSPass != "pass" ||
 		got.DNSServer != "dns" || got.Resolver != resolver || got.DeviceID != "device" ||
 		got.DeviceIDPath != "/tmp/device" || got.Claims["role"] != "client" {

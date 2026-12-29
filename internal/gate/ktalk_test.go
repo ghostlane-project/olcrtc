@@ -114,6 +114,12 @@ debug: true
 	if got := RenderClientConfig(ep, 10808); got != want {
 		t.Fatalf("config:\n%s\nwant:\n%s", got, want)
 	}
+	// The client is told which server to take, and never the server's own half.
+	ep.Identity, ep.ServerKey = strings.Repeat("1e", 32), strings.Repeat("2f", 32)
+	pinned := strings.Replace(want, `" }`+"\nnet:", `", server_key: "`+ep.ServerKey+`" }`+"\nnet:", 1)
+	if got := RenderClientConfig(ep, 10808); got != pinned {
+		t.Fatalf("config of a client that knows its server:\n%s\nwant:\n%s", got, pinned)
+	}
 	ep.DTLSProfile = "chrome-linux-138-compat-v1"
 	got := RenderClientConfig(ep, 10808)
 	if !strings.Contains(got, `dtls: { profile: "chrome-linux-138-compat-v1" }`+"\ndebug: true\n") {

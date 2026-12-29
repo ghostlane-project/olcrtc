@@ -13,6 +13,7 @@ import (
 	"github.com/openlibrecommunity/olcrtc/internal/auth"
 	"github.com/openlibrecommunity/olcrtc/internal/auth/bitrix24"
 	"github.com/openlibrecommunity/olcrtc/internal/control"
+	"github.com/openlibrecommunity/olcrtc/internal/crypto"
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
 	enginebuiltin "github.com/openlibrecommunity/olcrtc/internal/engine/builtin"
 	"github.com/openlibrecommunity/olcrtc/internal/runtime"
@@ -150,6 +151,9 @@ func validateCommon(cfg Config) error {
 	if err := validateKeys(cfg); err != nil {
 		return err
 	}
+	if err := validateIdentity(cfg); err != nil {
+		return err
+	}
 	if cfg.DNSServer == "" && cfg.Resolver == nil {
 		return ErrDNSServerRequired
 	}
@@ -160,6 +164,22 @@ func validateCommon(cfg Config) error {
 	}
 	if _, err := engine.ParseICEUDPPorts(cfg.ICEUDPPorts); err != nil { // ai-generated (net.ice_udp_ports)
 		return err //nolint:wrapcheck // the error names the key and the value
+	}
+	return nil
+}
+
+// validateIdentity rejects a malformed identity or server key at start, for
+// the reason validateKey does. An identity file is read when the server is.
+func validateIdentity(cfg Config) error {
+	if cfg.Mode == ModeSrv && cfg.IdentityHex != "" {
+		if _, err := crypto.ParseIdentity(cfg.IdentityHex); err != nil {
+			return fmt.Errorf("crypto.identity: %w", err)
+		}
+	}
+	if cfg.Mode == ModeCnc && cfg.ServerKeyHex != "" {
+		if _, err := crypto.ParseServerKey(cfg.ServerKeyHex); err != nil {
+			return fmt.Errorf("crypto.server_key: %w", err)
+		}
 	}
 	return nil
 }

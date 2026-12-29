@@ -3,6 +3,7 @@ package client
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"net"
@@ -97,8 +98,14 @@ const (
 
 // Client handles local SOCKS5 connections and tunnels them to the server.
 type Client struct {
-	ln          transport.Transport
-	keys        *crypto.KeySet
+	ln   transport.Transport
+	keys *crypto.KeySet
+	// serverKey is the server's public identity when the link names it: no
+	// welcome that does not prove it is taken. previous is the key set of
+	// the last session agreed on, which the next join says farewell under;
+	// reconnectMu guards it (session.go).
+	serverKey   ed25519.PublicKey
+	previous    *crypto.KeySet
 	pair        *tunnelcore.SessionPair
 	conn        *muxconn.Conn
 	controlConn *muxconn.Conn
@@ -225,11 +232,14 @@ type SessionOpenFunc func(sessionID string)
 
 // Config holds runtime configuration for [Run], [RunWithReady], and [RunWithAddress].
 type Config struct {
-	Transport        string
-	Provider         string
-	RoomURL          string
-	ChannelID        string
-	KeyHex           string
+	Transport string
+	Provider  string
+	RoomURL   string
+	ChannelID string
+	KeyHex    string
+	// ServerKey is the server's public key, 64 hex; empty takes whoever
+	// holds the room key for the server.
+	ServerKey        string
 	LocalAddr        string
 	DNSServer        string
 	DTLSProfile      engine.DTLSProfile
@@ -292,12 +302,18 @@ func RunWithAddress(ctx context.Context, cfg Config, onReady func(actualAddr str
 	if err != nil {
 		return fmt.Errorf("setup key set: %w", err)
 	}
+	var serverKey ed25519.PublicKey
+	if cfg.ServerKey != "" {
+		if serverKey, err = crypto.ParseServerKey(cfg.ServerKey); err != nil {
+			return fmt.Errorf("client: %w", err)
+		}
+	}
 	deviceID, err := resolveDeviceID(cfg.DeviceID, cfg.DeviceIDPath)
 	if err != nil {
 		return fmt.Errorf("resolve device id: %w", err)
 	}
 	client := &Client{
-		keys: keys, deviceID: deviceID, claims: cfg.Claims, dnsServer: cfg.DNSServer,
+		keys: keys, serverKey: serverKey, deviceID: deviceID, claims: cfg.Claims, dnsServer: cfg.DNSServer,
 		socksUser: cfg.SOCKSUser, socksPass: cfg.SOCKSPass,
 		health: runtime.NewHealthTracker(cfg.OnHealth), sessionReady: make(chan struct{}),
 		udpFlows: make(map[uint64]clientUDPFlow), udpFlowIndex: make(map[clientUDPFlowKey]uint64),

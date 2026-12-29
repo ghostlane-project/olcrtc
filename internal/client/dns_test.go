@@ -110,12 +110,12 @@ func newDNSTestClient(t *testing.T, exchange func(stream *smux.Stream) error) (*
 		}
 	}()
 	c := &Client{
-		session:   clientSess,
-		sessionID: "dns-test-session",
-		keys:      newClientTestKeys(t),
-		deviceID:  "client-1",
-		udpFlows:  map[uint64]clientUDPFlow{},
+		session:  clientSess,
+		keys:     newClientTestKeys(t),
+		deviceID: "client-1",
+		udpFlows: map[uint64]clientUDPFlow{},
 	}
+	withTestSession(t, c)
 	return c, srv
 }
 

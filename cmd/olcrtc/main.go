@@ -2,8 +2,10 @@
 //
 // Usage: olcrtc <config.yaml>
 //
-// All runtime settings come from the YAML file. The one flag is -version,
-// which prints the version the binary was built from (docs/versioning.md).
+// All runtime settings come from the YAML file. Two flags ask and exit:
+// -version prints the version the binary was built from
+// (docs/versioning.md), and -server-key <config.yaml> the public half of the
+// server identity the config names.
 package main
 
 import (
@@ -112,6 +114,10 @@ func refusalLine(err error) string {
 func runWithArgs(args []string) error {
 	installStderrFilter()
 	session.RegisterDefaults()
+
+	if len(args) == 2 && isServerKeyFlag(args[0]) {
+		return writeServerKey(versionOut, args[1])
+	}
 
 	if len(args) != 1 || args[0] == "-h" || args[0] == "--help" || args[0] == "-help" {
 		return ErrConfigPathRequired

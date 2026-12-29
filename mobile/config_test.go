@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +27,10 @@ func TestSettersBuildPublicClientConfig(t *testing.T) {
 	})
 	if err := runtime.SetTransport(transportVideo); err != nil {
 		t.Fatalf("SetTransport() error = %v", err)
+	}
+	serverKey := strings.Repeat("2f", 32)
+	if err := runtime.SetServerKey(" " + serverKey + " "); err != nil {
+		t.Fatalf("SetServerKey() error = %v", err)
 	}
 	runtime.SetChannel("channel")
 	runtime.SetProviderToken(" token ")
@@ -59,6 +64,7 @@ func TestSettersBuildPublicClientConfig(t *testing.T) {
 		t.Fatalf("TransportOptions type = %T, want client.VideoOptions", cfg.TransportOptions)
 	}
 	if cfg.Provider != "jitsi" || cfg.Transport != transportVideo || cfg.RoomURL != testRoom ||
+		cfg.ServerKey != serverKey ||
 		cfg.ChannelID != "channel" || cfg.ProviderToken != "token" || cfg.DeviceID != "device" ||
 		cfg.DeviceIDPath != "/tmp/device" || cfg.LocalAddr != "127.0.0.1:19080" ||
 		cfg.SOCKSUser != "user" || cfg.SOCKSPass != "pass" ||
@@ -249,6 +255,31 @@ func TestSetDirectRulesParsesNow(t *testing.T) {
 		t.Fatalf("DirectRules after clearing = %q", cfg.DirectRules)
 	}
 	_ = runtime.Stop(1000)
+}
+
+// TestSetServerKeyValidatesBeforeStoring: a text that is no key is refused and
+// leaves the key set before it, since a run that went on without one would take
+// any member of the room for the server. Empty names no server.
+func TestSetServerKeyValidatesBeforeStoring(t *testing.T) {
+	rt, key := New(), strings.Repeat("2f", 32)
+	if err := rt.SetServerKey(key); err != nil {
+		t.Fatalf("a key rejected: %v", err)
+	}
+	for _, bad := range []string{key[:62], key + "2f", strings.Repeat("zz", 32), "never-in-an-error"} {
+		err := rt.SetServerKey(bad)
+		if !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("SetServerKey of %d chars = %v, want ErrInvalidConfig", len(bad), err)
+		}
+		if strings.Contains(err.Error(), "never-in-an-error") {
+			t.Fatalf("the error quotes the value: %v", err)
+		}
+	}
+	if got := rt.defaults.clientConfig().ServerKey; got != key {
+		t.Fatalf("server key after refusals = %q, want the one set before", got)
+	}
+	if err := rt.SetServerKey(""); err != nil || rt.defaults.clientConfig().ServerKey != "" {
+		t.Fatalf("empty = %v, want no server key", err)
+	}
 }
 
 func TestSetDTLSProfileValidatesBeforeStoring(t *testing.T) {
