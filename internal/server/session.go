@@ -7,6 +7,8 @@ package server
 import (
 	"context"
 
+	"github.com/xtaci/smux"
+
 	"github.com/openlibrecommunity/olcrtc/internal/handshake"
 	"github.com/openlibrecommunity/olcrtc/internal/logger"
 	"github.com/openlibrecommunity/olcrtc/internal/muxconn"
@@ -48,39 +50,48 @@ func (s *Server) currentGroup() *muxconn.PinGroup {
 // linkGroup builds the pin group of a single-link session generation.
 func (s *Server) linkGroup(ctx context.Context) *muxconn.PinGroup {
 	group := muxconn.NewPinGroupFrom(s.ring)
-	group.SetLeftHandler(func() { s.linkLeft(ctx, group) })
+	group.SetLeftHandler(func(control bool, frames []byte) {
+		if s.linkLeft(ctx, group) && frames != nil {
+			s.pushLink(control, frames)
+		}
+	})
 	return group
 }
 
 // watchPeerGroup has the peer session of group on peerID replaced when the
 // client there leaves it.
 func (s *Server) watchPeerGroup(peerID string, group *muxconn.PinGroup) {
-	group.SetLeftHandler(func() { s.peerClientLeft(peerID, group) })
+	group.SetLeftHandler(func(control bool, frames []byte) {
+		if s.peerClientLeft(peerID, group) && frames != nil {
+			s.pushPeer(peerID, control, frames)
+		}
+	})
 }
 
 // peerClientLeft ends the session a routed peer's client has left, without a
 // word to it. The peer's next record builds a new one, under the room key.
-func (s *Server) peerClientLeft(peerID string, group *muxconn.PinGroup) {
+func (s *Server) peerClientLeft(peerID string, group *muxconn.PinGroup) bool {
 	s.sessMu.RLock()
 	peer := s.peerSessions[peerID]
 	s.sessMu.RUnlock()
 	if peer == nil || peer.group != group {
-		return
+		return false
 	}
 	logger.Infof("server: peer %s left its session - ready for a new one", peerID)
 	s.endPeer(peer, closeReasonRestarted, false)
 	s.closePeerUDPFlows(peerID)
+	return true
 }
 
 // linkLeft is peerClientLeft for a server that does not route peers: the one
 // session is replaced. The session ends here and its control loop stops
 // before its conns close, so neither the accept loop nor liveness reads the
 // close as a dead link and rebuilds the carrier.
-func (s *Server) linkLeft(ctx context.Context, group *muxconn.PinGroup) {
+func (s *Server) linkLeft(ctx context.Context, group *muxconn.PinGroup) bool {
 	s.sessMu.Lock()
 	if s.group != group {
 		s.sessMu.Unlock()
-		return
+		return false
 	}
 	session, sessionID, stop := s.session, s.sessionID, s.controlStop
 	if session == nil {
@@ -97,4 +108,41 @@ func (s *Server) linkLeft(ctx context.Context, group *muxconn.PinGroup) {
 		s.trackPeerClose(sessionID, closeReasonRestarted)
 	}
 	s.reinstallSessionFor(ctx, session, closeReasonRestarted)
+	return true
+}
+
+// replaced reports whether session is one the single link no longer runs.
+func (s *Server) replaced(session *smux.Session) bool {
+	s.sessMu.RLock()
+	defer s.sessMu.RUnlock()
+	return session != nil && session != s.session && session != s.controlSess
+}
+
+// pushPeer gives the frames a returning client announced itself with to a new
+// session of its peer.
+func (s *Server) pushPeer(peerID string, control bool, frames []byte) {
+	var conn *muxconn.Conn
+	if control {
+		if peer := s.getOrCreatePeerControlSession(peerID); peer != nil {
+			conn, _ = peer.controlPlane()
+		}
+	} else if peer := s.getPeerSession(peerID); peer != nil {
+		conn = peer.dataConn()
+	}
+	if conn != nil {
+		conn.PushOpened(frames)
+	}
+}
+
+// pushLink is pushPeer for the single link.
+func (s *Server) pushLink(control bool, frames []byte) {
+	s.sessMu.RLock()
+	conn := s.conn
+	if control {
+		conn = s.controlConn
+	}
+	s.sessMu.RUnlock()
+	if conn != nil {
+		conn.PushOpened(frames)
+	}
 }

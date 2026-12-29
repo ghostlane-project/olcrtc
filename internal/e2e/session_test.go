@@ -408,3 +408,27 @@ func TestTwoClientsOfOneKeyHaveSessionsOfTheirOwn(t *testing.T) {
 		t.Fatalf("server opened %d closed %d", served.opened.Load(), served.closed.Load())
 	}
 }
+
+// A client that was killed says no farewell and starts again with nothing but
+// the room key: it is served within its first handshake window.
+func TestAClientStartedAgainAfterAKillIsServed(t *testing.T) {
+	r := newSessionRoom(t)
+	served, _ := r.serve(transportData, testIdentity(1))
+	echo := startEchoServer(t)
+	ctx, kill := context.WithCancel(r.ctx)
+	defer kill()
+	first := &sessionRoom{t: t, ctx: ctx, provider: r.provider, room: r.room}
+	socks := first.dial(transportData, "", testClientDeviceID, nil)
+	echoOnce(t, socks, echo, "olcrtc-killed")
+	// Gone without a word: nothing it sends from here reaches the room.
+	clientStream := r.stream(1)
+	clientStream.mu.Lock()
+	clientStream.closed = true
+	clientStream.mu.Unlock()
+
+	again := r.dial(transportData, "", "client-again", nil)
+	echoOnce(t, again, echo, "olcrtc-started-again")
+	if served.opened.Load() != 2 {
+		t.Fatalf("server opened %d", served.opened.Load())
+	}
+}

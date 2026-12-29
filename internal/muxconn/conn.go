@@ -413,8 +413,8 @@ func (c *Conn) open(ciphertext []byte) *[]byte {
 	bufPtr := acquireFrameBuf()
 	pt, kind, err := c.group.open(*bufPtr, ciphertext, c.aad)
 	if err == nil && kind != recordData {
+		c.signalled(kind, pt)
 		releaseFrameBuf(bufPtr)
-		c.signalled(kind)
 		return nil
 	}
 	if err != nil {
@@ -430,10 +430,16 @@ func (c *Conn) open(ciphertext []byte) *[]byte {
 }
 
 // signalled acts on a record that was for the session itself.
-func (c *Conn) signalled(kind recordKind) {
-	if kind == recordLeft {
-		c.group.peerLeft()
+func (c *Conn) signalled(kind recordKind, frames []byte) {
+	control := laneOf(c.aad) == laneControl
+	switch kind {
+	case recordLeft:
+		c.group.peerLeft(control, nil)
 		return
+	case recordBack:
+		c.group.peerLeft(control, frames)
+		return
+	case recordData, recordMarker:
 	}
 	if c.group.agreed.answers.Load() {
 		c.answerSwitch()

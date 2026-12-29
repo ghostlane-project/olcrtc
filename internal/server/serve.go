@@ -95,6 +95,11 @@ func (s *Server) handleAcceptError(ctx context.Context, session *smux.Session, e
 	if contextDone(ctx) {
 		return true
 	}
+	// A session that was replaced while its accept was waiting ends the
+	// accept, and says nothing about the one that runs now.
+	if s.replaced(session) {
+		return false
+	}
 	hadSession := s.handshakeReady()
 	logger.Infof("server: AcceptStream(data) error - reinstalling session: %v", err)
 	s.reinstallSession(ctx, session)

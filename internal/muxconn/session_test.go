@@ -55,7 +55,7 @@ func newSwitchFixture(t *testing.T) *switchFixture {
 		group: NewPinGroup(crypto.SingleEntry(server, "id")), room: room, now: time.Unix(1000, 0),
 	}
 	f.group.now = func() time.Time { return f.now }
-	f.group.SetLeftHandler(func() { f.left++ })
+	f.group.SetLeftHandler(func(bool, []byte) { f.left++ })
 	f.session, f.serverSession = sessionSets(t, key, 1)
 	// The hello pins the group, under the room key, before anything is offered.
 	f.want(t, f.room, controlRecordAAD, frame(2, 3, "hello"), "data")
@@ -84,8 +84,14 @@ func (f *switchFixture) deliver(t *testing.T, keys *crypto.KeySet, aad string, p
 	case err != nil:
 		return "refused", err
 	case kind == recordLeft:
-		f.group.peerLeft()
+		f.group.peerLeft(false, nil)
 		return "left", nil
+	case kind == recordBack:
+		if !bytes.Equal(out, plaintext) {
+			t.Fatalf("handed on %x, sent %x", out, plaintext)
+		}
+		f.group.peerLeft(false, out)
+		return "back", nil
 	case kind == recordMarker:
 		return "marker", nil
 	}
@@ -205,7 +211,7 @@ func TestASilentSessionIsGivenUpForAStreamOpenUnderTheRoomKey(t *testing.T) {
 	if f.left != 0 {
 		t.Fatal("given up too soon")
 	}
-	f.want(t, f.room, dataRecordAAD, frame(0, 3, ""), "left")
+	f.want(t, f.room, dataRecordAAD, frame(0, 3, ""), "back")
 	if f.left != 1 {
 		t.Fatalf("left handler ran %d times", f.left)
 	}

@@ -196,6 +196,11 @@ func (s *Server) reinstallSessionFor(ctx context.Context, dead *smux.Session, re
 	}
 	s.reinstallMu.Lock()
 	defer s.reinstallMu.Unlock()
+	// Whoever asks for a session that was replaced while it waited for the
+	// lock must not close the one that replaced it.
+	if s.replaced(dead) {
+		return
+	}
 	s.sessMu.RLock()
 	if s.pair != nil {
 		// ai-generated: changed s.pair.CloseConns() to s.pair.Close() and

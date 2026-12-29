@@ -35,9 +35,11 @@ const (
 	maxOffered = 8
 	// returnQuiet is how long a session must have been silent under its own
 	// keys before a stream open under the room key is read as its client
-	// back without them. A live client writes at least every ten seconds
-	// (smux keepalive, control pings).
-	returnQuiet = 15 * time.Second
+	// back without them. It is longer than a live client is ever silent
+	// (smux keepalive and control pings every ten seconds), and short enough
+	// that a restarted client is served within its first handshake window
+	// (handshake.DefaultTimeout, a hello every two seconds).
+	returnQuiet = 12 * time.Second
 )
 
 // The lanes, by their AAD. Anything that is not a smux lane is the datagram
@@ -64,6 +66,7 @@ const (
 	recordData   recordKind = iota // bytes for the stream or the datagram relay
 	recordMarker                   // the peer has switched: nothing to deliver
 	recordLeft                     // the peer has left this session
+	recordBack                     // the peer is back without it: the record is the next session's
 )
 
 // agreement is the session half of a PinGroup.
@@ -77,7 +80,7 @@ type agreement struct {
 	server   atomic.Bool   // there is a left handler
 	mu       sync.Mutex
 	offered  []*crypto.KeySet
-	onLeft   func()
+	onLeft   func(control bool, frames []byte)
 }
 
 func laneOf(aad []byte) uint32 {
@@ -139,8 +142,12 @@ func (g *PinGroup) Switched() bool { return g.agreed.session.Load() != nil }
 
 // SetLeftHandler sets what is called, once, when the peer of a switched
 // group has left its session. It runs on the goroutine that delivered the
-// record, so that the peer's next record finds the new session.
-func (g *PinGroup) SetLeftHandler(handler func()) {
+// record, so that the peer's next record finds the new session. After a
+// farewell frames is nil. A client that is back without its keys announced it
+// with frames, which the handler gives to the new session (PushOpened; the
+// record is spent in the replay window), on the control conn when control is
+// set. They are the caller's only until the handler returns.
+func (g *PinGroup) SetLeftHandler(handler func(control bool, frames []byte)) {
 	g.agreed.mu.Lock()
 	defer g.agreed.mu.Unlock()
 	g.agreed.onLeft = handler
@@ -157,12 +164,12 @@ func (g *PinGroup) Fresh() *PinGroup {
 	return next
 }
 
-func (g *PinGroup) peerLeft() {
+func (g *PinGroup) peerLeft(control bool, frames []byte) {
 	g.agreed.mu.Lock()
 	handler := g.agreed.onLeft
 	g.agreed.mu.Unlock()
 	if handler != nil && g.agreed.left.CompareAndSwap(false, true) {
-		handler()
+		handler(control, frames)
 	}
 }
 
@@ -295,7 +302,7 @@ func (g *PinGroup) openLate(dst, record, aad []byte, lane uint32) ([]byte, recor
 	}
 	if _, opens := openedStreams(plaintext); opens {
 		if quiet {
-			return nil, recordLeft, nil
+			return plaintext, recordBack, nil
 		}
 		return nil, recordData, errRoomKeyRefused
 	}
