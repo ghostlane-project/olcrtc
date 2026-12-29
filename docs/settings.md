@@ -69,6 +69,8 @@ which the transport unwraps on arrival.
 
 Speed in descending order: `datachannel` > `vp8channel` > `seichannel` > `videochannel`
 
+**Session keys and server identity:** between current builds every session has keys of its own, with nothing to configure. To let clients tell your server from another holder of the room key, set `crypto.identity_file` on the server and put the public half (`olcrtc -server-key server.yaml`) into `crypto.server_key` on the client or `server-key` in its link ([Server identity](configuration.md#server-identity)). One room key per person stays the advice.
+
 **Wire compatibility:** current builds use OLC2 with directional HKDF keys, separate data/control AAD and replay protection. They cannot connect to builds using the old crypto record format. `seichannel` and `videochannel` use OLVC frame version 5, which adds a per-fragment checksum, and reject older frames.
 
 ---

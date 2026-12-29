@@ -52,6 +52,14 @@ The `<key=value&...>` block is the transport parameter payload in angle brackets
 
 ## Payload parameters per transport
 
+One parameter belongs to every transport:
+
+| Key | YAML | Meaning |
+|---|---|---|
+| `server-key` | `crypto.server_key` | the server's public key, 64 hex chars. A client that knows the parameter takes only a server that proves this key. A client that does not know it skips it |
+
+Example: `olcrtc://jitsi?datachannel<server-key=<64 hex>>@<RoomID>#<EncryptionKey>$...`. Add it only when the room's server has an identity ([Server identity](configuration.md#server-identity)).
+
 ### datachannel
 
 No payload.
@@ -99,6 +107,8 @@ No payload.
 | `<MIMO>` | Not passed to `olcrtc`. Client comment only |
 
 `data: data` is not encoded in this format, because it is a local runtime setting of a specific run.
+
+The key in the URI is the room key. One key per person stays the advice: whoever holds it can join the room.
 
 The key in the URI is used by the current OLC2 record layer. OLC2 has no fallback to the old crypto format, so both endpoints must run compatible builds. `seichannel` and `videochannel` also require OLVC frame version 5 on both endpoints.
 

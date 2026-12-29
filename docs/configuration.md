@@ -64,6 +64,8 @@ Ready-made examples:
 | `room.channel` | optional channel ID for peer-routing scenarios |
 | `crypto.key` / `crypto.key_file` | shared key: 64 hex chars, directly or from a file |
 | `crypto.keys` / `crypto.keys_file` | server only: a list of keys, each 64 hex chars, inline or one per line in a file; the key a client's first record authenticates under is pinned for that client |
+| `crypto.identity` / `crypto.identity_file` | server only, optional: the server's own identity, an Ed25519 seed of 64 hex chars, directly or kept in a file (see [Server identity](#server-identity)) |
+| `crypto.server_key` | client only, optional: the server's public key, 64 hex chars; the client then takes no server that does not prove it holds the identity |
 | `net.transport` | `datachannel`, `vp8channel`, `seichannel`, `videochannel` |
 | `net.dns` | DNS resolver in `host:port` form |
 | `net.ice_local_ip` | server only: one local IPv4 address, the address ICE gathers on: host candidates and the bases of the UDP reflexive and relay ones; TCP and TLS TURN are dialed by the routing table. What the key bounds is the number of allocations: on a host with many local addresses a server otherwise makes a TURN allocation per address, server and transport, and far from the carrier the checks of all those pairs outlast the room's patience, so the join times out. Empty, the default, gathers on every address as before. A value that is not one IPv4 address (an IPv4-mapped form is unmapped first), or is unspecified, loopback, multicast, the broadcast address or link-local, fails the load when it is the top-level one; in a failover profile it makes that profile invalid, and a reload skips it with a log line. An address that is on no interface, or only on one that is down, loopback, or a tunnel the protected net hides from ICE (`tun`, `utun`, `ppp`, `pptp`), fails the start, and the error says which |
@@ -110,6 +112,26 @@ crypto:
 
 A server whose keys are in `crypto.keys_file` reads the file again on `SIGHUP`, with the same rules as at start, and swaps the ring in place: a new key pairs at once, a connected peer whose key is still in the file keeps running, and a peer whose key was removed is closed. A file that cannot be read, holds a bad key or holds no key stops the server with an error, so that its supervisor starts it again from the file. With inline `crypto.keys` or a single `crypto.key` there is nothing to reload: `SIGHUP` only logs that.
 
+## Server identity
+
+A room key says who may be in the room. It does not say which of the key's holders is the server. A server with an identity of its own can prove that:
+
+```yaml
+crypto:
+  key_file: room.key
+  identity_file: server.identity   # written on the first start when missing, mode 0600
+```
+
+```sh
+olcrtc -server-key server.yaml     # prints the public half, 64 hex chars
+```
+
+The server also logs the public half at start (`server key: ...`). Give it to clients, as `crypto.server_key` or in a link as `server-key` ([URI format](uri.md)). A client that has it waits for a welcome signed with that identity, passes over any other, and when none arrives says that the server did not prove itself. A client without it behaves as before.
+
+Keep the identity file with the server: a server that loses it draws a new one, and clients that pin the old key refuse it. A file that cannot be read, or that holds something else, stops the start. `crypto.identity` takes the seed inline instead; the two cannot be set together. A server older than this feature rejects both keys as unknown, so upgrade the binary before you add them to its config.
+
+`server_key` protects only the client that carries it, and only against a party that holds the room key and not the identity. Keep handing out one room key per person.
+
 `mode: cnc` forbids listening on a non-loopback address (`0.0.0.0`, LAN IP etc.) unless both `socks.user` and `socks.pass` are set.
 
 The `data` directory must contain files named `names` and `surnames`, one display-name component per line. The embedded dictionaries remain active when `data` is omitted.
@@ -155,6 +177,8 @@ The path must be a FIFO, and the server opens it only if it is one: `stat`, then
 For one migration cycle the strict loader accepts the deprecated fields `link`, `ffmpeg`, `video.bitrate` and `video.hw`. All four fields are ignored by the current runtime and will be removed in the next config schema. Delete them from persisted configs. Other unknown or misspelled fields still cause a load error.
 
 ## Wire compatibility
+
+Each session has keys of its own. The hello and the welcome carry one-time X25519 public keys, and both ends derive the session's keys from the shared secret together with the room key, so whoever gets the room key later cannot open what was recorded before. It needs both ends to be current: with an older peer on either side the session runs under the room key, as before. Nothing has to be configured.
 
 Current builds use the OLC2 encrypted record layer. Directional HKDF-SHA256 keys, distinct data/control AEAD associated data and a shared 64-record replay window make it incompatible with the old record format. There is no legacy decoder fallback.
 
