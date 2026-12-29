@@ -126,7 +126,7 @@ crypto:
 olcrtc -server-key server.yaml     # prints the public half, 64 hex chars
 ```
 
-The server also logs the public half at start (`server key: ...`). Give it to clients, as `crypto.server_key` or in a link as `server-key` ([URI format](uri.md)). A client that has it waits for a welcome signed with that identity, passes over any other, and when none arrives says that the server did not prove itself. A client without it behaves as before.
+The server also logs the public half at start (`server key: ...`). Give it to clients, as `crypto.server_key` or in a link as `server-key` ([URI format](uri.md)). A client that has it waits for a welcome signed with that identity, passes over any other answer, and when none arrives says that the server did not prove itself. A rejection is not signed, so such a client goes on asking for the whole handshake timeout before it reports one. A client without the key behaves as before.
 
 Keep the identity file with the server: a server that loses it draws a new one, and clients that pin the old key refuse it. A file that cannot be read, or that holds something else, stops the start. `crypto.identity` takes the seed inline instead; the two cannot be set together. A server older than this feature rejects both keys as unknown, so upgrade the binary before you add them to its config.
 
