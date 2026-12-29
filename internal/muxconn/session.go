@@ -4,14 +4,16 @@ package muxconn
 // (handshake/session.go) gives the group a second key set: a server offers
 // it before it writes its welcome and takes it into use when the client's
 // first record under it arrives, a client takes it into use as soon as it
-// has read the welcome. From then on the group seals under it, and opens
-// under it first.
+// has read the welcome. From then on the group seals under it and opens
+// under nothing else, on every lane (data, control, datagram) at once, so
+// that somebody else who holds the room key cannot put a record into the
+// session, end it or start it over.
 //
-// Each lane (data, control, datagram) closes to the room key on its own,
-// once a record under the session keys has opened on it, so that somebody
-// else who holds the room key cannot put a record into the session. A stream
-// open under the room key is refused on every lane from the switch on: only a
-// session agreed anew starts over or ends a running one.
+// Nothing the session needs is lost by that. Under the room key travel the
+// hellos and the one answer a session's hello gets, and the client switches
+// when it has that answer. What can still be on its way then is a keepalive,
+// a window update, which the next one repeats, or a hello sent again and
+// already answered.
 //
 // A client that has really come back, under the same transport identity, with
 // the room key again, says so with a farewell: one record under the keys it
@@ -42,17 +44,10 @@ const (
 	returnQuiet = 12 * time.Second
 )
 
-// The lanes, by their AAD. Anything that is not a smux lane is the datagram
-// lane.
-const (
-	laneData uint32 = 1 << iota
-	laneControl
-	laneDatagram
-)
-
 // farewell is the whole of the record a client sends under the keys it is
-// leaving. A switch marker is a record with nothing in it. Neither is a smux
-// frame, which is eight bytes at least.
+// leaving. A switch marker, the first thing a client says under the session's
+// keys, is a record with nothing in it. Neither is a smux frame, which is
+// eight bytes at least.
 var farewell = []byte{0} //nolint:gochecknoglobals // a constant in all but the language
 
 // errRoomKeyRefused is a record under the room key that a switched group does
@@ -73,25 +68,13 @@ const (
 type agreement struct {
 	session  atomic.Pointer[crypto.KeySet]
 	offering atomic.Bool
-	closed   atomic.Uint32 // lanes that take no room key any more
-	heard    atomic.Int64  // when a record last opened under the session keys
-	answers  atomic.Bool   // this end offered: its conns answer the peer's marker
-	left     atomic.Bool   // the left handler has been told
-	server   atomic.Bool   // there is a left handler
+	since    time.Time    // when the group switched; set before session is
+	heard    atomic.Int64 // how long after since a record last opened under the session keys
+	left     atomic.Bool  // the left handler has been told
+	server   atomic.Bool  // there is a left handler
 	mu       sync.Mutex
 	offered  []*crypto.KeySet
 	onLeft   func(control bool, frames []byte)
-}
-
-func laneOf(aad []byte) uint32 {
-	switch string(aad) {
-	case dataRecordAAD:
-		return laneData
-	case controlRecordAAD:
-		return laneControl
-	default:
-		return laneDatagram
-	}
 }
 
 func (g *PinGroup) clock() time.Time {
@@ -115,7 +98,6 @@ func (g *PinGroup) Offer(keys *crypto.KeySet) bool {
 		a.offered = append(a.offered[:0], a.offered[1:]...)
 	}
 	a.offered = append(a.offered, keys)
-	a.answers.Store(true)
 	a.offering.Store(true)
 	return true
 }
@@ -130,8 +112,11 @@ func (g *PinGroup) Adopt(keys *crypto.KeySet) {
 
 func (g *PinGroup) switchLocked(keys *crypto.KeySet) {
 	a := &g.agreed
-	a.heard.Store(g.clock().UnixNano())
-	a.closed.Or(laneDatagram) // no datagram goes before a session is up
+	if a.session.Load() == nil {
+		a.since = g.clock()
+	}
+	// In this order: a record that finds nothing on offer finds the session
+	// (open).
 	a.session.Store(keys)
 	a.offering.Store(false)
 	a.offered = nil
@@ -205,40 +190,40 @@ func (g *PinGroup) Open(dst, record, aad []byte) ([]byte, error) {
 	return plaintext, err
 }
 
-// open is Conn's way in: the session keys first, then the room key.
+// open is Conn's way in: under the session's keys once there is a session,
+// before that under the ones on offer and the room key.
 func (g *PinGroup) open(dst, record, aad []byte) ([]byte, recordKind, error) {
 	a := &g.agreed
-	lane := laneOf(aad)
-	if keys := a.session.Load(); keys != nil {
-		plaintext, err := keys.OpenInto(dst, record, aad)
-		if err == nil {
-			return g.sessionRecord(plaintext, lane)
-		}
-		if !errors.Is(err, crypto.ErrAuthentication) {
-			return nil, recordData, err //nolint:wrapcheck // sorted by the caller
-		}
-		return g.openLate(dst, record, aad, lane)
-	}
 	if a.offering.Load() {
-		if plaintext, kind, matched, err := g.openOffered(dst, record, aad, lane); matched {
+		if plaintext, kind, matched, err := g.openOffered(dst, record, aad); matched {
 			return plaintext, kind, err
 		}
 	}
-	plaintext, err := g.openRoom(dst, record, aad)
-	return plaintext, recordData, err
+	keys := a.session.Load()
+	if keys == nil {
+		plaintext, err := g.openRoom(dst, record, aad)
+		return plaintext, recordData, err
+	}
+	opened, err := keys.OpenInto(dst, record, aad)
+	switch {
+	case err == nil:
+		plaintext, kind := g.sessionRecord(opened)
+		return plaintext, kind, nil
+	case errors.Is(err, crypto.ErrAuthentication):
+		return g.openReturn(dst, record, aad)
+	default:
+		return nil, recordData, err //nolint:wrapcheck // sorted by the caller
+	}
 }
 
 // openOffered tries the key sets held ready; the first a record opens under
-// wins and the rest are dropped. Matched is false when none of them does.
-func (g *PinGroup) openOffered(dst, record, aad []byte, lane uint32) ([]byte, recordKind, bool, error) {
+// wins and the rest are dropped. Matched is false when none of them does, and
+// when another lane has switched the group meanwhile.
+func (g *PinGroup) openOffered(dst, record, aad []byte) ([]byte, recordKind, bool, error) {
 	a := &g.agreed
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	candidates := a.offered
-	if keys := a.session.Load(); keys != nil {
-		candidates = []*crypto.KeySet{keys} // another lane switched meanwhile
-	}
-	for _, keys := range candidates {
+	for _, keys := range a.offered {
 		plaintext, err := keys.OpenInto(dst, record, aad)
 		if errors.Is(err, crypto.ErrAuthentication) {
 			continue
@@ -246,28 +231,23 @@ func (g *PinGroup) openOffered(dst, record, aad []byte, lane uint32) ([]byte, re
 		if err != nil {
 			return nil, recordData, true, err //nolint:wrapcheck // sorted by the caller
 		}
-		if a.session.Load() == nil {
-			g.switchLocked(keys)
-		}
-		plaintext, kind, err := g.sessionRecord(plaintext, lane)
-		return plaintext, kind, true, err
+		g.switchLocked(keys)
+		plaintext, kind := g.sessionRecord(plaintext)
+		return plaintext, kind, true, nil
 	}
 	return nil, recordData, false, nil
 }
 
-func (g *PinGroup) sessionRecord(plaintext []byte, lane uint32) ([]byte, recordKind, error) {
-	a := &g.agreed
-	a.heard.Store(g.clock().UnixNano())
-	if a.closed.Load()&lane == 0 {
-		a.closed.Or(lane)
-	}
+// sessionRecord reads a record that opened under the session's keys.
+func (g *PinGroup) sessionRecord(plaintext []byte) ([]byte, recordKind) {
+	g.agreed.heard.Store(int64(g.clock().Sub(g.agreed.since)))
 	switch {
 	case len(plaintext) == 0:
-		return nil, recordMarker, nil
+		return nil, recordMarker
 	case len(plaintext) == len(farewell) && plaintext[0] == farewell[0]:
-		return nil, recordLeft, nil
+		return nil, recordLeft
 	}
-	return plaintext, recordData, nil
+	return plaintext, recordData
 }
 
 // openRoom opens under the pinned room key, pairing the group first if it
@@ -283,31 +263,27 @@ func (g *PinGroup) openRoom(dst, record, aad []byte) ([]byte, error) {
 	return g.pair(dst, record, aad)
 }
 
-// openLate is a record the session keys of a switched group did not open. On
-// a lane that has not closed yet the room key still opens what was sent
-// before the peer switched, short of a stream open. A stream open under the
-// room key, after returnQuiet without a word under the session's, is the
-// peer back without its session keys.
-func (g *PinGroup) openLate(dst, record, aad []byte, lane uint32) ([]byte, recordKind, error) {
+// openReturn is a record the session's keys did not open. The one a server
+// reads under the room key is a stream open after returnQuiet without a word
+// under the session's: the peer back without its session keys.
+func (g *PinGroup) openReturn(dst, record, aad []byte) ([]byte, recordKind, error) {
 	a := &g.agreed
-	open := a.closed.Load()&lane == 0
-	quiet := a.server.Load() && lane != laneDatagram &&
-		g.clock().Sub(time.Unix(0, a.heard.Load())) >= returnQuiet
-	if !open && !quiet {
+	silent := g.clock().Sub(a.since) - time.Duration(a.heard.Load())
+	if !a.server.Load() || !isSmuxLane(aad) || silent < returnQuiet {
 		return nil, recordData, errRoomKeyRefused
 	}
 	plaintext, err := g.openRoom(dst, record, aad)
 	if err != nil {
 		return nil, recordData, err
 	}
-	if _, opens := openedStreams(plaintext); opens {
-		if quiet {
-			return plaintext, recordBack, nil
-		}
+	if _, opens := openedStreams(plaintext); !opens {
 		return nil, recordData, errRoomKeyRefused
 	}
-	if !open {
-		return nil, recordData, errRoomKeyRefused
-	}
-	return plaintext, recordData, nil
+	return plaintext, recordBack, nil
+}
+
+// isSmuxLane reports whether aad names a lane that carries a smux session,
+// data or control, rather than datagrams.
+func isSmuxLane(aad []byte) bool {
+	return string(aad) == dataRecordAAD || string(aad) == controlRecordAAD
 }

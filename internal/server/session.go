@@ -52,7 +52,7 @@ func (s *Server) linkGroup(ctx context.Context) *muxconn.PinGroup {
 	group := muxconn.NewPinGroupFrom(s.ring)
 	group.SetLeftHandler(func(control bool, frames []byte) {
 		if s.linkLeft(ctx, group) && frames != nil {
-			s.pushLink(control, frames)
+			s.pushLink(group, control, frames)
 		}
 	})
 	return group
@@ -63,7 +63,7 @@ func (s *Server) linkGroup(ctx context.Context) *muxconn.PinGroup {
 func (s *Server) watchPeerGroup(peerID string, group *muxconn.PinGroup) {
 	group.SetLeftHandler(func(control bool, frames []byte) {
 		if s.peerClientLeft(peerID, group) && frames != nil {
-			s.pushPeer(peerID, control, frames)
+			s.pushPeer(peerID, group, control, frames)
 		}
 	})
 }
@@ -119,30 +119,31 @@ func (s *Server) replaced(session *smux.Session) bool {
 }
 
 // pushPeer gives the frames a returning client announced itself with to a new
-// session of its peer.
-func (s *Server) pushPeer(peerID string, control bool, frames []byte) {
+// session of its peer, on the key they opened under, left's.
+func (s *Server) pushPeer(peerID string, left *muxconn.PinGroup, control bool, frames []byte) {
+	var peer *peerSession
 	var conn *muxconn.Conn
 	if control {
-		if peer := s.getOrCreatePeerControlSession(peerID); peer != nil {
+		if peer = s.getOrCreatePeerControlSession(peerID); peer != nil {
 			conn, _ = peer.controlPlane()
 		}
-	} else if peer := s.getPeerSession(peerID); peer != nil {
+	} else if peer = s.getPeerSession(peerID); peer != nil {
 		conn = peer.dataConn()
 	}
-	if conn != nil {
+	if conn != nil && peer.group.PairAs(left) {
 		conn.PushOpened(frames)
 	}
 }
 
 // pushLink is pushPeer for the single link.
-func (s *Server) pushLink(control bool, frames []byte) {
+func (s *Server) pushLink(left *muxconn.PinGroup, control bool, frames []byte) {
 	s.sessMu.RLock()
-	conn := s.conn
+	conn, group := s.conn, s.group
 	if control {
 		conn = s.controlConn
 	}
 	s.sessMu.RUnlock()
-	if conn != nil {
+	if conn != nil && group.PairAs(left) {
 		conn.PushOpened(frames)
 	}
 }

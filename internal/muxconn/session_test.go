@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -108,7 +109,10 @@ func (f *switchFixture) want(t *testing.T, keys *crypto.KeySet, aad string, plai
 	}
 }
 
-func TestEachLaneClosesToTheRoomKeyOnItsOwn(t *testing.T) {
+// The first record under the session keys, on whichever lane it comes, closes
+// all of them to the room key: what has been said under it by then has been
+// answered, and anything else is somebody else's.
+func TestNoLaneTakesTheRoomKeyOnceSwitched(t *testing.T) {
 	f := newSwitchFixture(t)
 	f.want(t, f.room, controlRecordAAD, frame(2, 3, "hello"), "data")
 	if f.group.Switched() {
@@ -118,12 +122,16 @@ func TestEachLaneClosesToTheRoomKeyOnItsOwn(t *testing.T) {
 	if !f.group.Switched() {
 		t.Fatal("not switched by the client's first session record")
 	}
-	f.want(t, f.room, controlRecordAAD, frame(2, 3, "forged"), "refused")
-	// Sent before the client switched, on a lane it has not written since.
-	f.want(t, f.room, dataRecordAAD, frame(3, 0, ""), "data")
+	for _, aad := range []string{controlRecordAAD, dataRecordAAD, testDatagramAAD} {
+		// A stream open, data on a stream, its end, a keepalive.
+		for _, record := range [][]byte{frame(0, 3, ""), frame(2, 3, "forged"), frame(1, 3, ""), frame(3, 0, "")} {
+			f.want(t, f.room, aad, record, "refused")
+		}
+	}
+	if f.left != 0 {
+		t.Fatal("a live session was given up")
+	}
 	f.want(t, f.session, dataRecordAAD, frame(0, 5, ""), "data")
-	f.want(t, f.room, dataRecordAAD, frame(2, 5, "forged"), "refused")
-	f.want(t, f.room, testDatagramAAD, []byte("forged datagram"), "refused")
 	f.want(t, f.session, testDatagramAAD, []byte("datagram"), "data")
 	_, err := f.deliver(t, f.room, dataRecordAAD, frame(1, 5, ""))
 	if !errors.Is(err, crypto.ErrAuthentication) {
@@ -131,14 +139,58 @@ func TestEachLaneClosesToTheRoomKeyOnItsOwn(t *testing.T) {
 	}
 }
 
-// A stream open under the room key would start a session over, or end one:
-// it is refused on a lane that has not closed yet, too.
-func TestNoStreamOpensUnderTheRoomKeyOnceSwitched(t *testing.T) {
-	f := newSwitchFixture(t)
-	f.want(t, f.session, controlRecordAAD, nil, "marker")
-	f.want(t, f.room, dataRecordAAD, frame(0, 3, ""), "refused")
-	if f.left != 0 {
-		t.Fatal("a live session was given up")
+// The client switches at the welcome, and hears nothing under the room key
+// from there: not on the lane the server has not written on yet, either.
+func TestAClientHearsNoRoomKeyFromTheWelcomeOn(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, 32)
+	room, err := crypto.NewKeySet(key, crypto.Client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := crypto.NewKeySet(key, crypto.Server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, serverSession := sessionSets(t, key, 1)
+	f := &switchFixture{group: PrePinned(room, ""), now: time.Unix(1000, 0)}
+	f.want(t, server, controlRecordAAD, frame(2, 3, "welcome"), "data")
+	f.group.Adopt(client)
+	for _, aad := range []string{dataRecordAAD, controlRecordAAD, testDatagramAAD} {
+		f.want(t, server, aad, frame(2, 5, "forged"), "refused")
+		f.want(t, serverSession, aad, frame(2, 5, "answer"), "data")
+	}
+}
+
+// Two lanes can bring the first records under the session keys at once: both
+// are taken.
+func TestTheFirstSessionRecordsOfTwoLanesAreBothTaken(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, 32)
+	server, err := crypto.NewKeySet(key, crypto.Server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, serverSession := sessionSets(t, key, 1)
+	for range 20_000 {
+		group := PrePinned(server, "")
+		group.Offer(serverSession)
+		start, failed := make(chan struct{}), make(chan error, 2)
+		for _, aad := range []string{dataRecordAAD, controlRecordAAD} {
+			record, err := client.Seal(frame(0, 5, ""), []byte(aad))
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				<-start
+				_, _, err := group.open(nil, record, []byte(aad))
+				failed <- err
+			}()
+		}
+		close(start)
+		for range 2 {
+			if err := <-failed; err != nil {
+				t.Fatalf("a record under the session keys was refused: %v", err)
+			}
+		}
 	}
 }
 
@@ -215,6 +267,73 @@ func TestASilentSessionIsGivenUpForAStreamOpenUnderTheRoomKey(t *testing.T) {
 	if f.left != 1 {
 		t.Fatalf("left handler ran %d times", f.left)
 	}
+}
+
+// A new session's group is given the key of the one before it, when the ring
+// still holds it.
+func TestAGroupIsPairedAsTheOneBefore(t *testing.T) {
+	f := newSwitchFixture(t)
+	next := NewPinGroupFrom(f.group.src)
+	if !next.PairAs(f.group) || next.KeyID() != "id" || next.Switched() {
+		t.Fatal("not paired as the group before")
+	}
+	if NewPinGroupFrom(f.group.src).PairAs(NewPinGroupFrom(f.group.src)) {
+		t.Fatal("paired as a group that never was")
+	}
+	other, err := crypto.NewKeySet(bytes.Repeat([]byte{8}, 32), crypto.Server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taken := NewPinGroupFrom(f.group.src)
+	taken.pin(&crypto.SingleEntry(other, "other").Entries()[0])
+	if taken.PairAs(f.group) || taken.KeyID() != "other" {
+		t.Fatal("a group on another key was paired again")
+	}
+	f.group.src.Swap(crypto.SingleEntry(other, "other"))
+	late := NewPinGroupFrom(f.group.src)
+	if late.PairAs(f.group) || late.Pinned() != nil {
+		t.Fatal("paired to a key the ring no longer holds")
+	}
+}
+
+// The switch marker waits for a link that takes nothing just then: a client
+// that has nothing else to send yet would otherwise leave its server on the
+// room key.
+func TestTheSwitchMarkerWaitsForTheLink(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, 32)
+	room, err := crypto.NewKeySet(key, crypto.Client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, _ := sessionSets(t, key, 1)
+	link := &gatedLink{sent: make(chan []byte, 1)}
+	conn := New(link, room)
+	defer func() { _ = conn.Close() }()
+	conn.Group().Adopt(session)
+	conn.Mark()
+	time.Sleep(20 * time.Millisecond)
+	link.open.Store(true)
+	select {
+	case <-link.sent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the marker was dropped")
+	}
+	if conn.SendStalled() {
+		t.Fatal("the wait counts as a stalled link")
+	}
+}
+
+type gatedLink struct {
+	stubLink
+	open atomic.Bool
+	sent chan []byte
+}
+
+func (l *gatedLink) CanSend() bool { return l.open.Load() }
+
+func (l *gatedLink) Send(data []byte) error {
+	l.sent <- data
+	return nil
 }
 
 func TestAFreshGroupKeepsThePinAlone(t *testing.T) {

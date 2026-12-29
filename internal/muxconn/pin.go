@@ -179,6 +179,26 @@ func (g *PinGroup) pair(dst, record, aad []byte) ([]byte, error) {
 	return pt, nil
 }
 
+// PairAs pins g to the key last is pinned to, for a session that begins with
+// a record last opened (SetLeftHandler): no record of its own has paired it.
+// It reports whether g is on that key, which it is not when a reload has
+// taken the key out of the ring, or when g has paired with another. The
+// source's lock is held as it is for a pairing, so g has to be where a walk
+// after a Swap finds it.
+func (g *PinGroup) PairAs(last *PinGroup) bool {
+	entry := last.Pinned()
+	if entry == nil {
+		return false
+	}
+	g.src.mu.RLock()
+	defer g.src.mu.RUnlock()
+	if !g.src.ring.Holds(entry.Keys) {
+		return false
+	}
+	g.pin(entry)
+	return g.Pinned().Keys == entry.Keys
+}
+
 // pin publishes entry as the group's key. The first caller wins; the store
 // happens before the channel close so a Write woken by pinCh always observes
 // a non-nil pin.

@@ -218,9 +218,9 @@ type Conn struct {
 	// only tests set it.
 	writeTimeout time.Duration
 
-	// marked is set once this conn has said, under the session keys, that
-	// its side has switched; leaving is the key set a client is leaving,
-	// which its next stream opens are preceded by a farewell under
+	// marked is set once this conn has been told to say, under the session
+	// keys, that its side has switched; leaving is the key set a client is
+	// leaving, which its next stream opens are preceded by a farewell under
 	// (session.go).
 	marked  atomic.Bool
 	leaving atomic.Pointer[crypto.KeySet]
@@ -422,51 +422,32 @@ func (c *Conn) open(ciphertext []byte) *[]byte {
 		c.noteDecryptFailure(len(ciphertext), err)
 		return nil
 	}
-	if c.group.Switched() && c.group.agreed.answers.Load() {
-		c.answerSwitch()
-	}
 	*bufPtr = pt
 	return bufPtr
 }
 
-// signalled acts on a record that was for the session itself.
+// signalled acts on a record that was for the session itself. A switch marker
+// has done its work by opening.
 func (c *Conn) signalled(kind recordKind, frames []byte) {
-	control := laneOf(c.aad) == laneControl
-	switch kind {
-	case recordLeft:
-		c.group.peerLeft(control, nil)
-		return
-	case recordBack:
-		c.group.peerLeft(control, frames)
-		return
-	case recordData, recordMarker:
-	}
-	if c.group.agreed.answers.Load() {
-		c.answerSwitch()
+	if kind == recordLeft || kind == recordBack {
+		c.group.peerLeft(string(c.aad) == controlRecordAAD, frames)
 	}
 }
 
-// answerSwitch marks this conn's lane once, from the side that offered the
-// session: the client then closes its lane to the room key too.
-func (c *Conn) answerSwitch() {
-	if !c.marked.Load() {
-		c.Mark()
-	}
-}
-
-// Mark sends the peer one record with nothing in it under the session keys,
-// which closes this lane to the room key on its side. It goes on its own
-// goroutine and is not retried: the first record of real traffic does the
-// same.
+// Mark sends the peer one record with nothing in it under the session keys: a
+// client's first word under them, which has its server switch too. It goes on
+// its own goroutine, when the link takes it, and is not repeated: the first
+// record of real traffic does the same.
 func (c *Conn) Mark() {
 	if c == nil || !c.group.Switched() || !c.marked.CompareAndSwap(false, true) {
 		return
 	}
 	go func() {
-		if c.closed.Load() || !c.canSendNow() {
-			return
+		err := c.waitSendReady()
+		var record []byte
+		if err == nil {
+			record, err = c.group.Seal(nil, nil, c.aad)
 		}
-		record, err := c.group.Seal(nil, nil, c.aad)
 		if err == nil {
 			err = c.send(record)
 		}
@@ -847,14 +828,6 @@ func (c *Conn) awaitLink() error {
 	case <-c.closeCh:
 		return ErrClosed
 	}
-}
-
-// canSendNow asks the link once whether it takes data.
-func (c *Conn) canSendNow() bool {
-	if c.canSend != nil {
-		return c.canSend()
-	}
-	return c.ln.CanSend()
 }
 
 // waitSendReady blocks until the link accepts data, the conn closes, or
