@@ -61,11 +61,14 @@ const (
 
 // Hello is sent by the client to begin a session.
 type Hello struct {
-	Version   int            `json:"version"`
-	Type      MsgType        `json:"type"`
-	DeviceID  string         `json:"device_id"`
-	Challenge string         `json:"challenge"`
-	Claims    map[string]any `json:"claims,omitempty"`
+	Version   int     `json:"version"`
+	Type      MsgType `json:"type"`
+	DeviceID  string  `json:"device_id"`
+	Challenge string  `json:"challenge"`
+	// Eph is the client's X25519 public key for this hello, 64 hex; a
+	// client of an earlier release sends none (session.go).
+	Eph    string         `json:"eph,omitempty"`
+	Claims map[string]any `json:"claims,omitempty"`
 }
 
 // Welcome is the server's response on a successful handshake.
@@ -75,6 +78,11 @@ type Welcome struct {
 	SessionID string  `json:"session_id"`
 	PeerID    string  `json:"peer_id,omitempty"`
 	Challenge string  `json:"challenge"`
+	// Eph is the server's X25519 public key for this welcome, only in
+	// answer to a hello with one; Proof is its identity's signature over
+	// the transcript, only from a server that has an identity (session.go).
+	Eph   string `json:"eph,omitempty"`
+	Proof string `json:"proof,omitempty"`
 }
 
 // Reject is the server's response when auth fails.
@@ -108,37 +116,80 @@ var (
 type AuthFunc func(deviceID string, claims map[string]any) (sessionID string, err error)
 
 // Client performs the client side of the handshake on rw and returns the
-// session ID and authenticated routing peer ID assigned by the server.
+// session ID and authenticated routing peer ID assigned by the server. It
+// sends no key share, so the session stays under the room key: this is the
+// hello of earlier releases, byte for byte. Dial is what a client uses.
 func Client(rw io.ReadWriter, deviceID string, claims map[string]any) (string, string, error) {
 	challenge, err := newChallenge()
 	if err != nil {
 		return "", "", err
 	}
+	answer, err := exchangeHello(rw, &Offer{DeviceID: deviceID, Claims: claims, challenge: challenge})
+	return answer.SessionID, answer.PeerID, err
+}
+
+// Dial performs the client side of the handshake on rw with a key share of
+// its own. The Answer's Share is what the session's keys derive from, or nil
+// from a server that offered none.
+//
+// With offer.ServerKey set, a welcome that does not prove the holder of that
+// key is not this server's: it is skipped as another client's reply is, and
+// the wait goes on. When it ends, the error says the server did not prove
+// itself.
+func Dial(rw io.ReadWriter, offer Offer) (Answer, error) {
+	var err error
+	if offer.challenge == "" {
+		if offer.challenge, err = newChallenge(); err != nil {
+			return Answer{}, err
+		}
+	}
+	if offer.private == nil {
+		if offer.private, err = newShare(); err != nil {
+			return Answer{}, err
+		}
+	}
+	return exchangeHello(rw, &offer)
+}
+
+// exchangeHello sends the hello of offer and reads until a reply to it.
+func exchangeHello(rw io.ReadWriter, offer *Offer) (Answer, error) {
 	hello := Hello{
 		Version:   ProtoVersion,
 		Type:      TypeHello,
-		DeviceID:  deviceID,
-		Challenge: challenge,
-		Claims:    claims,
+		DeviceID:  offer.DeviceID,
+		Challenge: offer.challenge,
+		Claims:    offer.Claims,
+	}
+	if offer.private != nil {
+		hello.Eph = hex.EncodeToString(offer.private.PublicKey().Bytes())
 	}
 	if err := writeFrame(rw, hello); err != nil {
-		return "", "", fmt.Errorf("send hello: %w", err)
+		return Answer{}, fmt.Errorf("send hello: %w", err)
 	}
 
+	var passed error // why a reply to this hello was passed over
 	for {
-		sessionID, peerID, matched, replyErr := readReply(rw, challenge)
-		if !matched {
-			continue
+		answer, matched, err := readReply(rw, offer)
+		switch {
+		case matched && err == nil:
+			return answer, nil
+		case matched && passed != nil:
+			return Answer{}, fmt.Errorf("%w (%w)", passed, err)
+		case matched:
+			return Answer{}, err
+		case err != nil:
+			passed = err
 		}
-
-		return sessionID, peerID, replyErr
 	}
 }
 
-func readReply(rw io.Reader, challenge string) (string, string, bool, error) {
+// readReply reads one frame. Matched ends the exchange, with the answer or
+// with why there is none. A frame that is not this hello's answer is not
+// matched; its error, if any, says why it was passed over.
+func readReply(rw io.Reader, offer *Offer) (Answer, bool, error) {
 	raw, err := readFrame(rw)
 	if err != nil {
-		return "", "", true, fmt.Errorf("read welcome: %w", err)
+		return Answer{}, true, fmt.Errorf("read welcome: %w", err)
 	}
 
 	var probe struct {
@@ -146,38 +197,42 @@ func readReply(rw io.Reader, challenge string) (string, string, bool, error) {
 		Challenge string  `json:"challenge"`
 	}
 	if err := json.Unmarshal(raw, &probe); err != nil {
-		return "", "", true, fmt.Errorf("parse reply: %w", err)
+		return Answer{}, true, fmt.Errorf("parse reply: %w", err)
 	}
-	if probe.Challenge != challenge {
-		return "", "", false, nil
+	if probe.Challenge != offer.challenge {
+		return Answer{}, false, nil
 	}
 
 	switch probe.Type {
 	case TypeWelcome:
-		sessionID, peerID, parseErr := parseWelcome(raw, challenge)
-		return sessionID, peerID, true, parseErr
+		return parseWelcome(raw, offer)
 	case TypeReject:
-		return "", "", true, parseReject(raw, challenge)
+		// A rejection carries no proof. With a pinned server it does not
+		// end the wait, or anyone holding the room key could turn a
+		// client away before the server has answered.
+		reject := parseReject(raw, offer.challenge)
+		return Answer{}, offer.ServerKey == nil, reject
 	case TypeHello:
-		return "", "", true, fmt.Errorf("%w: got %q", ErrUnexpectedMessage, probe.Type)
+		return Answer{}, true, fmt.Errorf("%w: got %q", ErrUnexpectedMessage, probe.Type)
 	default:
-		return "", "", true, fmt.Errorf("%w: got %q", ErrUnexpectedMessage, probe.Type)
+		return Answer{}, true, fmt.Errorf("%w: got %q", ErrUnexpectedMessage, probe.Type)
 	}
 }
 
-func parseWelcome(raw []byte, challenge string) (string, string, error) {
+func parseWelcome(raw []byte, offer *Offer) (Answer, bool, error) {
 	var w Welcome
 	if err := json.Unmarshal(raw, &w); err != nil {
-		return "", "", fmt.Errorf("parse welcome: %w", err)
+		return Answer{}, true, fmt.Errorf("parse welcome: %w", err)
 	}
 	if w.Version != ProtoVersion {
-		return "", "", fmt.Errorf("%w: server v%d, client v%d",
+		return Answer{}, offer.ServerKey == nil, fmt.Errorf("%w: server v%d, client v%d",
 			ErrProtocolVersion, w.Version, ProtoVersion)
 	}
-	if w.Challenge != challenge {
-		return "", "", ErrChallengeMismatch
+	share, err := offer.share(&w)
+	if err != nil {
+		return Answer{}, false, err
 	}
-	return w.SessionID, w.PeerID, nil
+	return Answer{SessionID: w.SessionID, PeerID: w.PeerID, Share: share}, true, nil
 }
 
 func parseReject(raw []byte, challenge string) error {
@@ -200,10 +255,16 @@ func newChallenge() (string, error) {
 	return hex.EncodeToString(raw[:]), nil
 }
 
-// Server performs the server side of the handshake. It reads CLIENT_HELLO,
+// Server performs the server side of the handshake with no key share in its
+// welcome, as servers of earlier releases do. Accept is what a server uses.
+func Server(rw io.ReadWriter, auth AuthFunc, peerID string) (Hello, string, error) {
+	return Accept(rw, auth, Terms{PeerID: peerID})
+}
+
+// Accept performs the server side of the handshake. It reads CLIENT_HELLO,
 // invokes auth, and writes the corresponding WELCOME or REJECT. On success it
 // returns the parsed Hello and the session ID produced by auth.
-func Server(rw io.ReadWriter, auth AuthFunc, peerID string) (Hello, string, error) {
+func Accept(rw io.ReadWriter, auth AuthFunc, terms Terms) (Hello, string, error) {
 	raw, err := readFrame(rw)
 	if err != nil {
 		return Hello{}, "", fmt.Errorf("read hello: %w", err)
@@ -243,13 +304,23 @@ func Server(rw io.ReadWriter, auth AuthFunc, peerID string) (Hello, string, erro
 		return h, "", fmt.Errorf("auth: %w", err)
 	}
 
-	if err := writeFrame(rw, Welcome{
+	welcome := Welcome{
 		Version:   ProtoVersion,
 		Type:      TypeWelcome,
 		SessionID: sessionID,
-		PeerID:    peerID,
+		PeerID:    terms.PeerID,
 		Challenge: h.Challenge,
-	}); err != nil {
+	}
+	// The session's keys are with the caller before the welcome is written:
+	// the client may seal under them as soon as it has read it.
+	if err := terms.agree(&h, &welcome); err != nil {
+		_ = writeFrame(rw, Reject{
+			Version: ProtoVersion, Type: TypeReject,
+			Reason: "invalid key share", Challenge: h.Challenge,
+		})
+		return h, "", err
+	}
+	if err := writeFrame(rw, welcome); err != nil {
 		return h, sessionID, fmt.Errorf("send welcome: %w", err)
 	}
 	return h, sessionID, nil

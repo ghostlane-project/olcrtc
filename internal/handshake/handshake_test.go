@@ -95,10 +95,12 @@ func TestReplyMustMatchClientChallenge(t *testing.T) {
 		t.Fatalf("write matching welcome: %v", err)
 	}
 
-	if _, _, matched, err := readReply(&replies, challengeB); err != nil || matched {
+	offer := &Offer{challenge: challengeB}
+	if _, matched, err := readReply(&replies, offer); err != nil || matched {
 		t.Fatalf("replayed reply = matched %v, err %v; want ignored", matched, err)
 	}
-	sessionID, peerID, matched, err := readReply(&replies, challengeB)
+	answer, matched, err := readReply(&replies, offer)
+	sessionID, peerID := answer.SessionID, answer.PeerID
 	if err != nil || !matched {
 		t.Fatalf("matching reply = matched %v, err %v", matched, err)
 	}
