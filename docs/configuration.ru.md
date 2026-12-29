@@ -122,7 +122,7 @@ crypto:
 
 ```yaml
 crypto:
-  key_file: room.key
+  key: "REPLACE_ME_WITH_64_HEX_CHARS"
   identity_file: server.identity   # если файла нет, пишется при первом запуске, режим 0600
 ```
 

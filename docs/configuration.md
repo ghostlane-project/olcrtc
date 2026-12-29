@@ -118,7 +118,7 @@ A room key says who may be in the room. It does not say which of the key's holde
 
 ```yaml
 crypto:
-  key_file: room.key
+  key: "REPLACE_ME_WITH_64_HEX_CHARS"
   identity_file: server.identity   # written on the first start when missing, mode 0600
 ```
 
