@@ -158,12 +158,17 @@ type Config struct {
 	ChannelID     string
 	KeyHex        string
 	KeysHex       []string
-	SOCKSHost     string
-	SOCKSPort     int
-	SOCKSUser     string
-	SOCKSPass     string
-	DNSServer     string
-	DTLSProfile   string
+	// IdentityHex or IdentityFile is a server's identity; ServerKeyHex is a
+	// client's copy of its public half.
+	IdentityHex  string
+	IdentityFile string
+	ServerKeyHex string
+	SOCKSHost    string
+	SOCKSPort    int
+	SOCKSUser    string
+	SOCKSPass    string
+	DNSServer    string
+	DTLSProfile  string
 	// ICELocalIP is net.ice_local_ip as written: the one local address a
 	// server's ICE gathers on; empty gathers on every address. Validate
 	// judges it with the profile. ai-generated.

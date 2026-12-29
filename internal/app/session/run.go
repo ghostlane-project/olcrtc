@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"crypto/ed25519"
 	"fmt"
 	"net/netip"
 	"sync/atomic"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/openlibrecommunity/olcrtc/internal/client"
 	"github.com/openlibrecommunity/olcrtc/internal/control"
+	"github.com/openlibrecommunity/olcrtc/internal/crypto"
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
 	"github.com/openlibrecommunity/olcrtc/internal/logger"
 	"github.com/openlibrecommunity/olcrtc/internal/route"
@@ -103,7 +105,15 @@ func runServer(
 	if err != nil {
 		return err
 	}
+	identity, err := ServerIdentity(cfg)
+	if err != nil {
+		return fmt.Errorf("server: %w", err)
+	}
+	if identity != nil {
+		logger.Infof("server key: %s (server-key=... in a client's link)", crypto.PublicHex(identity))
+	}
 	err = server.Run(ctx, server.Config{
+		Identity:  identity,
 		Transport: cfg.Transport, Provider: cfg.Provider, RoomURL: roomURL, ChannelID: cfg.ChannelID,
 		KeyHex: cfg.KeyHex, Keys: keys, Reload: cfg.KeyReload, StatsListen: cfg.StatsListen,
 		AccessLog:   cfg.AccessLog, // ai-generated (access_log)
@@ -129,6 +139,27 @@ func runServer(
 		return fmt.Errorf("server: %w", err)
 	}
 	return nil
+}
+
+// ServerIdentity is the identity cfg names, nil when it names none. An
+// identity file that does not exist yet is written.
+func ServerIdentity(cfg Config) (ed25519.PrivateKey, error) {
+	switch {
+	case cfg.IdentityHex != "":
+		identity, err := crypto.ParseIdentity(cfg.IdentityHex)
+		if err != nil {
+			return nil, fmt.Errorf("crypto.identity: %w", err)
+		}
+		return identity, nil
+	case cfg.IdentityFile != "":
+		identity, err := crypto.LoadIdentityFile(cfg.IdentityFile)
+		if err != nil {
+			return nil, fmt.Errorf("crypto.identity_file: %w", err)
+		}
+		return identity, nil
+	default:
+		return nil, nil // a server without an identity
+	}
 }
 
 // serverKeys is the ring a server starts with. A server whose keys are in a
@@ -172,7 +203,8 @@ func runClient(
 	}
 	err = client.Run(ctx, client.Config{
 		Transport: cfg.Transport, Provider: cfg.Provider, RoomURL: roomURL, ChannelID: cfg.ChannelID,
-		KeyHex: cfg.KeyHex, LocalAddr: fmt.Sprintf("%s:%d", cfg.SOCKSHost, cfg.SOCKSPort),
+		ServerKey: cfg.ServerKeyHex,
+		KeyHex:    cfg.KeyHex, LocalAddr: fmt.Sprintf("%s:%d", cfg.SOCKSHost, cfg.SOCKSPort),
 		DNSServer: cfg.DNSServer, DTLSProfile: engine.DTLSProfile(cfg.DTLSProfile),
 		Resolver: cfg.Resolver, SOCKSUser: cfg.SOCKSUser,
 		SOCKSPass: cfg.SOCKSPass, TransportOptions: opts, Engine: cfg.Engine,
