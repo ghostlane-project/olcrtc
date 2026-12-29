@@ -762,7 +762,7 @@ func (c *Client) tryReopenSession(
 			logger.Warnf("handshake on reconnect failed (attempt %d): %v", attempt, classified)
 		}
 		_ = pair.Close()
-		return handshakeOutcome(run, err, classified)
+		return handshakeOutcome(run, c.serverKey != nil, err, classified)
 	}
 	if err := c.adopt(conn, controlConn, opened.share); err != nil {
 		logger.Warnf("handshake on reconnect failed (attempt %d): %v", attempt, err)
@@ -803,15 +803,17 @@ func (c *Client) tryReopenSession(
 }
 
 // handshakeOutcome reads a failed handshake; classified is err as
-// classifyHandshakeFailure read it, which is where an empty room is named.
+// classifyHandshakeFailure read it, which is where an empty room is named. A
+// refusal does not say whose it is, so to a client that knows its server's key
+// it is no decision: the round goes on as after no answer.
 //
 // ai-generated: classified and the empty branch (the port of olcrtc#39);
 // the rest is from the review of #20.
-func handshakeOutcome(run context.Context, err, classified error) roundResult {
+func handshakeOutcome(run context.Context, pinned bool, err, classified error) roundResult {
 	switch {
 	case run.Err() != nil:
 		return roundStopped
-	case helloRefused(err):
+	case helloRefused(err) && !pinned:
 		return roundRefused
 	case errors.Is(classified, ErrNoPeer):
 		return roundEmpty
