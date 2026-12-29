@@ -150,6 +150,10 @@ type KeySet struct {
 	lanes    map[string]*sealState // keyed by AAD; each numbers its own records
 	receive  cipher.AEAD
 	replay   replayCache
+	// psk and role are what a session's keys are derived from (Session);
+	// a session's own key set holds no psk.
+	psk  []byte
+	role Role
 }
 
 // NewKeySet derives directional v2 keys from a 32-byte PSK and selects them by role.
@@ -165,7 +169,12 @@ func NewKeySet(psk []byte, role Role) (*KeySet, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newKeySetForRole(clientKey, serverKey, role)
+	keys, err := newKeySetForRole(clientKey, serverKey, role)
+	if err != nil {
+		return nil, err
+	}
+	keys.psk = append([]byte(nil), psk...)
+	return keys, nil
 }
 
 func deriveKey(psk []byte, label string) ([chacha20poly1305.KeySize]byte, error) {
@@ -198,6 +207,7 @@ func newKeySetForRole(clientKey, serverKey [chacha20poly1305.KeySize]byte, role 
 		sendAEAD: sendAEAD,
 		lanes:    make(map[string]*sealState, 3),
 		receive:  receiveAEAD,
+		role:     role,
 		replay:   replayCache{lanes: make(map[string]map[[noncePrefixSize]byte]*replayState, 3)},
 	}, nil
 }
