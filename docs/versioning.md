@@ -70,6 +70,10 @@ same engine. v0.11.1 is v0.11.0 with changes to the gate and the tests only.
 
 ## Release notes that need an action
 
+- **v0.22.1**: upgrade a VK Teams or VK Calls server. On every earlier version
+  one that stays in the same call hears its first 36 guests and nobody who
+  comes after them, though `/stats` reads `up`; a restart helped until the
+  next 36. Clients need nothing.
 - **v0.22.0**: none is required; old and new ends work together, and two
   current ends give each session keys of its own. To use a server identity,
   upgrade the server's binary first, then add `crypto.identity_file` to its

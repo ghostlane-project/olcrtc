@@ -40,6 +40,20 @@ func TestParseRegistry(t *testing.T) {
 			want: Registry{"u1:sCAMERA": 5, "u2:sCAMERA": 128},
 		},
 		{
+			// A consumer's ids only count up, one for every stream it was ever
+			// told of: a session of a few days is past one byte.
+			name: "compact ids past one byte",
+			b64: base64.StdEncoding.EncodeToString(append(append(append([]byte{0x01, 0x83},
+				append(mpStr("u1:sCAMERA"), 0xCC, 0xFF)...), append(mpStr("u2:sCAMERA"), 0xCD, 0x01, 0x2C)...),
+				append(mpStr("u3:sCAMERA"), 0xCE, 0x00, 0x01, 0x11, 0x70)...)),
+			want: Registry{"u1:sCAMERA": 255, "u2:sCAMERA": 300, "u3:sCAMERA": 70000},
+		},
+		{
+			name:    "a two-byte compact id cut short",
+			b64:     base64.StdEncoding.EncodeToString(append(append([]byte{0x01, 0x81}, mpStr("u1:sCAMERA")...), 0xCD, 0x01)),
+			wantErr: true,
+		},
+		{
 			name:    "second entry truncated",
 			b64:     base64.StdEncoding.EncodeToString(append([]byte{0x01, 0x82}, mpEntry("u1:sCAMERA", 0x00)...)),
 			wantErr: true,
@@ -130,6 +144,44 @@ func TestEncodeLayoutStringKey(t *testing.T) {
 	}
 }
 
+// TestEncodeLayoutCompactPastAFixint: an id from 128 on goes out as the number
+// it is, in the int16 form the SDK's encoder picks. As one bare byte it is no
+// number to the SFU, which skips the entry without a word (live 2026-12-30:
+// of ten entries, the answer named the two with ids 126 and 127).
+func TestEncodeLayoutCompactPastAFixint(t *testing.T) {
+	frame, err := EncodeLayout(1, []LayoutEntry{
+		{Compact: 127, ByCompact: true, Priority: 1, Width: 640, Height: 360},
+		{Compact: 128, ByCompact: true, Priority: 1, Width: 640, Height: 360},
+		{Compact: 300, ByCompact: true, Priority: 1, Width: 640, Height: 360},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const golden = "000001c093" +
+		"c40a" + "7f" + "0001d10280d1016800" +
+		"c40c" + "d10080" + "0001d10280d1016800" +
+		"c40c" + "d1012c" + "0001d10280d1016800" + "c0"
+	if got := hexOf(frame); got != golden {
+		t.Fatalf("frame %s, want %s", got, golden)
+	}
+}
+
+// TestEncodeLayoutStop pins how a stream is given up: its key and variant 1,
+// nothing behind it, by compact id and by string key alike.
+func TestEncodeLayoutStop(t *testing.T) {
+	frame, err := EncodeLayout(4, []LayoutEntry{
+		{Key: "u42:sCAMERA", Compact: 5, ByCompact: true, Stop: true, Priority: 1, Width: 640, Height: 360},
+		{Key: "42:sCAMERA", Stop: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const golden = "000004c092" + "c402" + "0501" + "c40c" + "aa34323a7343414d455241" + "01" + "c0"
+	if got := hexOf(frame); got != golden {
+		t.Fatalf("frame %s, want %s", got, golden)
+	}
+}
+
 func TestEncodeLayoutEmpty(t *testing.T) {
 	if _, err := EncodeLayout(1, nil); err == nil {
 		t.Fatal("expected error for empty layout")
@@ -200,7 +252,7 @@ func TestLayoutEntriesAskUnknownCamerasByKey(t *testing.T) {
 func TestEncodeLayoutManyEntries(t *testing.T) {
 	entries := make([]LayoutEntry, 17)
 	for i := range entries {
-		entries[i] = LayoutEntry{Compact: uint8(i), ByCompact: true, Priority: 1, Width: 640, Height: 360}
+		entries[i] = LayoutEntry{Compact: uint32(i), ByCompact: true, Priority: 1, Width: 640, Height: 360}
 	}
 	frame, err := EncodeLayout(3, entries)
 	if err != nil {
