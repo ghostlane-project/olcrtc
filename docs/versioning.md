@@ -48,6 +48,7 @@ full list.
 
 | Version | Commit | Date | Ships in |
 |---|---|---|---|
+| v0.22.0 | `9189bbb0` | 2026-12-30 | a server build, `v0.22.0` (every session runs under keys of its own, made from the room key and a key share of each end; a server given `crypto.identity_file` proves itself to a client that knows its public key, `crypto.server_key` or `%server-key=` in a link; a Bitrix24 conference page that breaks off is asked again, and a client may keep its guest between starts; the install script's default build, #107 to #109) |
 | v0.21.0 | `d7931630` | 2026-12-27 | a server build, `v0.21.0` (`vp8channel` at twice the rate: sixty frames a second by default, every packet of a frame read by itself, a send window that follows the line in front of the peer; `net.ice_udp_ports` for a host whose firewall lets in one range of ports; a dion end put out of the call while its media comes up rejoins; the install script's default build, #98 to #101) |
 | v0.20.0 | `04e465c9` | 2026-12-24 | a server build, `v0.20.0` (a new carrier: Bitrix24, `bitrix24` over `datachannel`: the server hosts a conference with a token pair it is handed, clients join it as guests; the install script's default build, #96) |
 | v0.19.0 | `ff6a3511` | 2026-12-20 | the install script's default build (`install.sh` downloads no helper binary and writes the config 0600; the signalling WebSockets of dion, maxcalls and vkcalls have an 8 MiB read limit; the egress policy also refuses the host's own interface addresses, #94) |
