@@ -53,6 +53,9 @@ const (
 	noteConnection   = "connection"
 	noteTopology     = "topology-changed"
 	noteProducer     = "producer-updated"
+	noteJoined       = "participant-joined"
+	noteMedia        = "media-settings-changed"
+	noteHungup       = "hungup"
 	frameTypeError   = "error"
 	reasonHungup     = "HUNGUP"
 	topologyServer   = "SERVER"
@@ -154,9 +157,19 @@ type signalingClient struct {
 	leaveOnSilence bool
 
 	notifications chan notification
-	closed        chan struct{}
-	closeOnce     sync.Once
+	// members are the comings and goings of the others that were not read
+	// yet, and membersTold says that there are some. They do not share the
+	// notifications' short queue: a hang-up that is lost leaves a place taken
+	// for one who is gone (see places.go).
+	membersMu   sync.Mutex
+	members     []notification
+	membersTold chan struct{}
+	closed      chan struct{}
+	closeOnce   sync.Once
 }
+
+// maxMembers bounds the comings and goings that wait to be read.
+const maxMembers = 4096
 
 // wsReadLimit bounds one signalling frame: a signalling peer
 // cannot make this process buffer more than that in one read.
@@ -207,6 +220,7 @@ func dialSignalingWithin(
 		self:           selfParticipant(endpoint, p),
 		silence:        silence,
 		notifications:  make(chan notification, 16),
+		membersTold:    make(chan struct{}, 1),
 		closed:         make(chan struct{}),
 		leaveOnSilence: p.watchesStall, // ai-generated (the VK_TEAMS stall)
 	}
@@ -263,8 +277,39 @@ func selfParticipant(endpoint string, p clientProfile) string {
 // Self returns this session's participant id.
 func (c *signalingClient) Self() string { return c.self }
 
-// Notifications exposes the server frames; the reader drops nothing.
+// Notifications exposes the server frames but the ones takeMembers returns.
 func (c *signalingClient) Notifications() <-chan notification { return c.notifications }
+
+// takeMembers returns who came and went since the last call, in order;
+// membersTold says when there is something to take.
+func (c *signalingClient) takeMembers() []notification {
+	c.membersMu.Lock()
+	defer c.membersMu.Unlock()
+	taken := c.members
+	c.members = nil
+	return taken
+}
+
+// keepMember keeps a notice of who came or went; false when it is no such
+// notice, or when too many wait.
+func (c *signalingClient) keepMember(note notification) bool {
+	switch note.Notification {
+	case noteJoined, noteMedia, noteHungup:
+	default:
+		return false
+	}
+	c.membersMu.Lock()
+	defer c.membersMu.Unlock()
+	if len(c.members) >= maxMembers {
+		return false
+	}
+	c.members = append(c.members, note)
+	select {
+	case c.membersTold <- struct{}{}:
+	default:
+	}
+	return true
+}
 
 // Closed is closed once the socket is gone.
 func (c *signalingClient) Closed() <-chan struct{} { return c.closed }
@@ -322,6 +367,9 @@ func (c *signalingClient) deliver(note notification) {
 			}
 			return
 		}
+	}
+	if c.keepMember(note) {
+		return
 	}
 	select {
 	case c.notifications <- note:
@@ -482,6 +530,8 @@ func (c *signalingClient) drainNotifications() {
 	for {
 		select {
 		case <-c.notifications:
+		case <-c.membersTold:
+			c.takeMembers()
 		case <-c.closed:
 			return
 		}

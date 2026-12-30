@@ -110,8 +110,12 @@ type generation struct {
 	// after its participant left is not asked for.
 	left       map[string]time.Time
 	commandSeq int
+	// stoppedAt is commandSeq at the last hang-up.
+	stoppedAt int
 	// since is when the connection came up.
 	since time.Time
+	// fullOnce says once that the conversation has no place for a newcomer.
+	fullOnce sync.Once
 	// layoutMu keeps the layouts in the order of what they were built from:
 	// one built before a hang-up must not go out behind the stop of it.
 	layoutMu  sync.Mutex
@@ -231,7 +235,7 @@ func (s *Session) Connect(ctx context.Context) error {
 		return err
 	}
 
-	gen.since = time.Now()
+	gen.up()
 	s.mu.Lock()
 	s.gen = gen
 	s.mu.Unlock()
@@ -506,8 +510,8 @@ func waitOffer(ctx context.Context, signal *signalingClient) notification {
 	}
 }
 
-// run owns the session after a successful connect: renegotiations and the
-// signaling socket's lifetime.
+// run owns the session after a successful connect: who comes and goes, from
+// the join on, renegotiations and the signaling socket's lifetime.
 func (s *Session) run(gen *generation, connection notification) {
 	others := participantIDs(connection, gen.signal.Self())
 	logger.Debugf("vkcalls: connected as <%s>, %d other participants", idTag(gen.signal.Self()), len(others))
@@ -517,6 +521,10 @@ func (s *Session) run(gen *generation, connection notification) {
 	gen.subscribeAll()
 	for {
 		select {
+		case <-gen.signal.membersTold:
+			for _, note := range gen.signal.takeMembers() {
+				s.onNotification(gen, note)
+			}
 		case note := <-gen.signal.Notifications():
 			s.onNotification(gen, note)
 		case <-gen.signal.Closed():
@@ -531,14 +539,14 @@ func (s *Session) run(gen *generation, connection notification) {
 // onNotification follows who is in the conversation, and the SFU's offers.
 func (s *Session) onNotification(gen *generation, note notification) {
 	switch note.Notification {
-	case "participant-joined", "media-settings-changed":
+	case noteJoined, noteMedia:
 		// A camera may appear with either: ask for it by key.
 		if id, err := decimalID(note.ParticipantID); err == nil && id != gen.self() && gen.noteParticipant(id) {
 			gen.subscribeAll()
 		}
 	case noteProducer:
 		s.onProducerUpdated(gen, note)
-	case "hungup":
+	case noteHungup:
 		if id, err := decimalID(note.ParticipantID); err == nil {
 			gen.giveBack(id)
 		}
@@ -626,6 +634,11 @@ func (s *Session) onServiceFrame(gen *generation, data []byte) {
 func (gen *generation) nextSeq() int {
 	gen.registryMu.Lock()
 	defer gen.registryMu.Unlock()
+	return gen.takeSeq()
+}
+
+// takeSeq is nextSeq for a caller that holds registryMu.
+func (gen *generation) takeSeq() int {
 	gen.commandSeq++
 	return gen.commandSeq % commandSeqMod
 }

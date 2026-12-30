@@ -2,9 +2,12 @@ package vkcalls
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
 
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
@@ -300,10 +304,19 @@ func TestAServerSeesEveryVisitorOfALongCall(t *testing.T) {
 func TestAStreamNamedAfterItsPublisherLeftTakesNoPlace(t *testing.T) {
 	sfu := newPlacedSFU(t, consumerPlaces)
 	sfu.join("1")
+	sfu.join("2")
 	sfu.hangUp("1")
+	sfu.hangUp("2")
 	sfu.answer()
 	if held := sfu.held(); len(held) != 0 {
-		t.Fatalf("held for one who left: %s", strings.Join(held, ","))
+		t.Fatalf("held for ones who left: %s", strings.Join(held, ","))
+	}
+	// A hang-up is remembered for a while, not for the life of the connection.
+	sfu.gen.left["1"] = time.Now().Add(-2 * leftMemory)
+	sfu.join("3")
+	sfu.hangUp("3")
+	if _, kept := sfu.gen.left["1"]; kept || len(sfu.gen.left) != 2 {
+		t.Fatalf("remembered: %v", sfu.gen.left)
 	}
 	// The same participant back in the conversation is seen again.
 	sfu.join("1")
@@ -339,6 +352,111 @@ func TestTheNextPlaceGoesToWhoeverWaits(t *testing.T) {
 	}
 }
 
+// TestAnAnswerFromBeforeTheLastHangUpEndsNothing: people leave together, and
+// all of it is read before the answers to the layouts sent in between. Each of
+// those refuses somebody, and by then fewer are inside than there are places,
+// with nothing wrong: the places had been given back.
+func TestAnAnswerFromBeforeTheLastHangUpEndsNothing(t *testing.T) {
+	sfu := newPlacedSFU(t, consumerPlaces)
+	sfu.gen.since = time.Now().Add(-time.Hour)
+	const inside, gone = consumerPlaces + 4, 6
+	for i := range inside {
+		sfu.join(strconv.Itoa(100 + i))
+		sfu.answer()
+	}
+	if len(sfu.refused) == 0 {
+		t.Fatal("the conversation was never full")
+	}
+	for i := range gone {
+		sfu.hangUp(strconv.Itoa(100 + i))
+	}
+	sfu.answer()
+	if len(sfu.lost) != 0 {
+		t.Fatalf("a conversation that emptied was given up: %v", sfu.lost)
+	}
+	for i := gone; i < inside; i++ {
+		if !sfu.sees(strconv.Itoa(100 + i)) {
+			t.Fatalf("%d is inside and not seen", 100+i)
+		}
+	}
+	// The answer to a stop is no refusal either, whatever the SFU says in it.
+	last := strconv.Itoa(100 + gone)
+	sfu.hangUp(last)
+	sfu.session.onCommandReply(sfu.gen, layoutReply(sfu.gen.commandSeq, []string{cameraKey(last)}))
+	if len(sfu.lost) != 0 {
+		t.Fatalf("the answer to a stop was taken for a refusal: %v", sfu.lost)
+	}
+}
+
+// TestWhoLeftWhileTheServerConnectedIsNotInside: the list of who is inside
+// comes with the join, and the connect goes on for seconds after it. Whoever
+// leaves in the meantime tells it once, among many other notices. A server
+// that missed it would keep a place for one who is gone, for as long as its
+// connection lasts: the SFU grants that, too (live 2026-12-30).
+func TestWhoLeftWhileTheServerConnectedIsNotInside(t *testing.T) {
+	told := make(chan struct{})
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		tell := func(frame map[string]any) {
+			frame["type"] = "notification"
+			_ = conn.WriteJSON(frame)
+		}
+		tell(map[string]any{"notification": noteConnection, "conversation": map[string]any{
+			"topology": topologyServer, "participants": []any{
+				map[string]any{"id": 100, "state": "ACCEPTED"},
+				map[string]any{"id": 101, "state": "ACCEPTED"},
+			},
+		}})
+		// Before the offer, and after it while nobody reads.
+		tell(map[string]any{"notification": noteHungup, "participantId": 101})
+		tell(map[string]any{"notification": noteProducer, "description": "an offer"})
+		for i := range 40 {
+			id := 200 + i
+			tell(map[string]any{"notification": "registered-peer", "participantId": id})
+			tell(map[string]any{"notification": noteJoined, "participantId": id})
+			tell(map[string]any{"notification": noteMedia, "participantId": id})
+			tell(map[string]any{"notification": noteHungup, "participantId": id})
+		}
+		tell(map[string]any{"notification": noteJoined, "participantId": 102})
+		close(told)
+	}))
+	defer server.Close()
+
+	sfu := newPlacedSFU(t, consumerPlaces)
+	signal, err := dialSignaling(context.Background(), "ws"+server.URL[4:]+"?token=t&userId=42", vkTeamsProfile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer signal.shutdown()
+	connection, err := signal.awaitJoin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if offer := waitOffer(context.Background(), signal); offer.Description == "" {
+		t.Fatal("no offer")
+	}
+	<-told
+	sfu.gen.signal = signal
+	go sfu.session.run(sfu.gen, connection)
+
+	inside := func() string {
+		sfu.gen.registryMu.Lock()
+		defer sfu.gen.registryMu.Unlock()
+		ids := sfu.gen.participantList()
+		sort.Strings(ids)
+		return strings.Join(ids, ",")
+	}
+	for deadline := time.Now().Add(5 * time.Second); inside() != "100,102"; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("inside: %s, want 100,102", inside())
+		}
+	}
+}
+
 // TestPlacesHeldForNobodyEndTheLink: a refused place with fewer people inside
 // than there are places means some are held for nobody. No newcomer would be
 // heard again, so the link is lost and a rejoin gets every place anew. A
@@ -367,24 +485,25 @@ func TestPlacesHeldForNobodyEndTheLink(t *testing.T) {
 func TestRefusedPlaces(t *testing.T) {
 	refusal := func(key string) string { return fmt.Sprintf("c4%02x%02x%x01", len(key)+2, 0xA0|len(key), key) }
 	cases := []struct {
-		name, frame string
-		want        int
+		name, frame    string
+		sequence, want int
 	}{
-		{"nobody refused", "0000003f90", 0},
-		{"one, by its key", "0000005291" + refusal("u112590000000001:sCAMERA"), 1},
-		{"two by their ids, and a sequence past a fixint", "000000ccd892c4027e01c4027f01", 2},
-		{"another code", "0000005291c4020502", 0},
-		{"the answer to a report", "010000cccd00", 0},
-		{"cut short", "0000005292c4027e01c4", 1},
-		{"empty", "", 0},
+		{"nobody refused", "0000003f90", 0x3F, 0},
+		{"one, by its key", "0000005291" + refusal("u112590000000001:sCAMERA"), 0x52, 1},
+		{"two by their ids, and a sequence past a fixint", "000000ccd892c4027e01c4027f01", 0xD8, 2},
+		{"a long connection's sequence", "000000ce000186a091c4027e01", 100_000, 1},
+		{"another code", "0000005291c4020502", 0x52, 0},
+		{"the answer to a report", "010000cccd00", 0, 0},
+		{"cut short", "0000005292c4027e01c4", 0x52, 1},
+		{"empty", "", 0, 0},
 	}
 	for _, tc := range cases {
 		raw, err := hex.DecodeString(tc.frame)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := refusedPlaces(raw); got != tc.want {
-			t.Errorf("%s: %d refused, want %d", tc.name, got, tc.want)
+		if sequence, got := refusedPlaces(raw); sequence != tc.sequence || got != tc.want {
+			t.Errorf("%s: %d refused in the answer to %d, want %d and %d", tc.name, got, sequence, tc.want, tc.sequence)
 		}
 	}
 }

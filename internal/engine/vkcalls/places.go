@@ -59,8 +59,9 @@ func (gen *generation) subscribeAll() {
 	defer gen.layoutMu.Unlock()
 	gen.registryMu.Lock()
 	entries := layoutEntries(gen.registry, gen.participantList())
+	sequence := gen.takeSeq()
 	gen.registryMu.Unlock()
-	gen.sendLayout(entries)
+	gen.sendLayout(sequence, entries)
 }
 
 // giveBack drops a hung-up participant from the subscription and stops its
@@ -88,10 +89,9 @@ func (gen *generation) someoneWaits() bool {
 	return false
 }
 
-// sendLayout sends one update-display-layout command; the caller holds
-// layoutMu.
-func (gen *generation) sendLayout(entries []LayoutEntry) {
-	sequence := gen.nextSeq()
+// sendLayout sends one update-display-layout command under the number that was
+// taken together with its entries; the caller holds layoutMu.
+func (gen *generation) sendLayout(sequence int, entries []LayoutEntry) {
 	if len(entries) == 0 {
 		return
 	}
@@ -155,11 +155,15 @@ func (gen *generation) nameStreams(entries Registry) {
 }
 
 // removeStream drops a hung-up participant's streams from the subscription
-// and returns the entries that stop them: by compact id where the registry
-// has one, and by its key for a camera asked for and not named yet.
-func (gen *generation) removeStream(participant string) []LayoutEntry {
+// and returns the command that stops them, its number and its entries: by
+// compact id where the registry has one, and by its key for a camera asked for
+// and not named yet. One fewer is inside from here on, so the answers to this
+// command and to the ones before it are not held against the count any more.
+func (gen *generation) removeStream(participant string) (int, []LayoutEntry) {
 	gen.registryMu.Lock()
 	defer gen.registryMu.Unlock()
+	sequence := gen.takeSeq()
+	gen.stoppedAt = gen.commandSeq
 	camera := cameraKey(participant)
 	_, named := gen.registry[camera]
 	asked := gen.participants[participant] && !named
@@ -176,7 +180,7 @@ func (gen *generation) removeStream(participant string) []LayoutEntry {
 	if asked {
 		stops = append(stops, LayoutEntry{Key: camera, Stop: true})
 	}
-	return stops
+	return sequence, stops
 }
 
 // remember notes a hang-up and forgets the ones that are old; the caller
@@ -208,16 +212,24 @@ func participantOf(key string) string {
 // than there are places: then places are held for nobody, no newcomer will
 // ever be heard, and only a new connection brings them back. The link reads
 // well all the while, so this is where it is called lost.
+//
+// An answer given before the last hang-up decides nothing: places have been
+// given back since, and giveBack has asked for whoever waits again.
 func (s *Session) onCommandReply(gen *generation, data []byte) {
 	gen.watch.replied()
 	logger.Debugf("vkcalls: command reply %x", data)
-	refused := refusedPlaces(data)
+	sequence, refused := refusedPlaces(data)
 	if refused == 0 {
 		return
 	}
-	inside := gen.inside()
+	inside, current := gen.insideSince(sequence)
+	if !current {
+		return
+	}
 	if inside >= consumerPlaces {
-		logger.Debugf("vkcalls: the conversation is full: %d others, %d refused", inside, refused)
+		gen.fullOnce.Do(func() {
+			logger.Infof("vkcalls: the conversation is full: %d others, a newcomer waits until one leaves", inside)
+		})
 		return
 	}
 	if gen.age() < noPlacesAge {
@@ -227,33 +239,49 @@ func (s *Session) onCommandReply(gen *generation, data []byte) {
 	gen.lose(reasonNoPlaces)
 }
 
-// inside is how many others are in the conversation.
-func (gen *generation) inside() int {
+// insideSince is how many others are in the conversation, and whether nobody
+// has left since the command of that number was sent.
+func (gen *generation) insideSince(sequence int) (int, bool) {
 	gen.registryMu.Lock()
 	defer gen.registryMu.Unlock()
-	return len(gen.participants)
+	// The number on the wire is commandSeq's remainder.
+	ago := (gen.commandSeq - sequence) % commandSeqMod
+	if ago < 0 {
+		ago += commandSeqMod
+	}
+	return len(gen.participants), ago < gen.commandSeq-gen.stoppedAt
+}
+
+// up notes that the connection came up.
+func (gen *generation) up() {
+	gen.registryMu.Lock()
+	defer gen.registryMu.Unlock()
+	gen.since = time.Now()
 }
 
 // age is how long this connection has been up.
 func (gen *generation) age() time.Duration {
+	gen.registryMu.Lock()
+	defer gen.registryMu.Unlock()
 	if gen.since.IsZero() {
 		return 0
 	}
 	return time.Since(gen.since)
 }
 
-// refusedPlaces counts the streams a layout's answer refuses a place:
-// [0, 0, 0, sequence, [bin(key, code)…]]. The answer to a stop is not one of
-// them, whatever its code.
-func refusedPlaces(reply []byte) int {
+// refusedPlaces reads a layout's answer, [0, 0, 0, sequence, [bin(key,
+// code)…]]: the number of the command it answers and how many streams it
+// refuses a place.
+func refusedPlaces(reply []byte) (int, int) {
 	const layoutHead = 3
 	if len(reply) <= layoutHead || !bytes.Equal(reply[:layoutHead], []byte{0, 0, 0}) {
-		return 0
+		return 0, 0
 	}
-	_, pos, err := readRegistryID(reply, layoutHead)
+	number, pos, err := readRegistryID(reply, layoutHead)
 	if err != nil || pos >= len(reply) {
-		return 0
+		return 0, 0
 	}
+	sequence := int(number)
 	var entries int
 	switch head := reply[pos]; {
 	case head&0xF0 == 0x90:
@@ -261,21 +289,21 @@ func refusedPlaces(reply []byte) int {
 	case head == 0xDC && pos+3 <= len(reply):
 		entries, pos = int(binary.BigEndian.Uint16(reply[pos+1:])), pos+3
 	default:
-		return 0
+		return sequence, 0
 	}
 	refused := 0
 	for range entries {
 		if pos+2 > len(reply) || reply[pos] != 0xC4 {
-			return refused
+			break
 		}
 		end := pos + 2 + int(reply[pos+1])
 		if end > len(reply) || end == pos+2 {
-			return refused
+			break
 		}
 		if reply[end-1] == noAvailableTracks {
 			refused++
 		}
 		pos = end
 	}
-	return refused
+	return sequence, refused
 }
