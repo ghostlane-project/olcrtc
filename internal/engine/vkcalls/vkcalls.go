@@ -40,6 +40,11 @@ const (
 	perfStatInterval = 5 * time.Second
 )
 
+// consumerPlaces is how many cameras the SFU forwards to this consumer at a
+// time. A camera has a place from the layout that first lists it until a
+// layout stops it, also when its participant has left (places.go).
+const consumerPlaces = 36
+
 // referenceCapabilities is the allocate-consumer feature report: only what
 // this engine implements. The SDK's own mask is a diagnostic reference, not a
 // constant to copy (spec 7.4).
@@ -49,7 +54,7 @@ func referenceCapabilities() map[string]any {
 		"producerNotificationDataChannelVersion": 8, "producerCommandDataChannelVersion": 3,
 		"consumerScreenDataChannelVersion": 1, "producerScreenDataChannelVersion": 1,
 		"asrDataChannelVersion": 1, "animojiDataChannelVersion": 2, "animojiBackendRender": true,
-		"onDemandTracks": true, "unifiedPlan": true, "singleSession": true, "videoTracksCount": 36,
+		"onDemandTracks": true, "unifiedPlan": true, "singleSession": true, "videoTracksCount": consumerPlaces,
 		"red": true, "audioShare": true, "fastScreenShare": true, "videoSuspend": false,
 		"simulcast": true, "simulcastNativeOrder": true, "consumerFastScreenShare": false,
 		"consumerFastScreenShareQualityOnDemand": false, "transparentAudio": false,
@@ -89,7 +94,7 @@ type Session struct {
 type generation struct {
 	signal  *signalingClient
 	pc      *webrtc.PeerConnection
-	command *webrtc.DataChannel
+	command commandChannel
 	notify  *webrtc.DataChannel
 	shape   *ShapeState
 	// view is what Pion's views of this connection's offers settled (#72).
@@ -101,11 +106,19 @@ type generation struct {
 	// participants are the others in the conversation, whose cameras the
 	// layout asks for (by string key until the registry names them).
 	participants map[string]bool
-	commandSeq   int
-	sessionID    string
-	connected    chan struct{}
-	done         chan struct{}
-	doneOnce     sync.Once
+	// left are the participants who hung up lately, and when: a camera named
+	// after its participant left is not asked for.
+	left       map[string]time.Time
+	commandSeq int
+	// since is when the connection came up.
+	since time.Time
+	// layoutMu keeps the layouts in the order of what they were built from:
+	// one built before a hang-up must not go out behind the stop of it.
+	layoutMu  sync.Mutex
+	sessionID string
+	connected chan struct{}
+	done      chan struct{}
+	doneOnce  sync.Once
 
 	// watch judges this attempt's link (nil for the VK profile), lose is
 	// the session's linkLost bound to it, and lost says it was reported.
@@ -218,6 +231,7 @@ func (s *Session) Connect(ctx context.Context) error {
 		return err
 	}
 
+	gen.since = time.Now()
 	s.mu.Lock()
 	s.gen = gen
 	s.mu.Unlock()
@@ -424,8 +438,7 @@ func (s *Session) openControlChannels(gen *generation, pc *webrtc.PeerConnection
 		gen.subscribeAll()
 	})
 	command.OnMessage(func(message webrtc.DataChannelMessage) {
-		gen.watch.replied()
-		logger.Debugf("vkcalls: command reply %x", message.Data)
+		s.onCommandReply(gen, message.Data)
 	})
 
 	notify.OnMessage(func(message webrtc.DataChannelMessage) {
@@ -505,24 +518,29 @@ func (s *Session) run(gen *generation, connection notification) {
 	for {
 		select {
 		case note := <-gen.signal.Notifications():
-			switch note.Notification {
-			case "participant-joined", "media-settings-changed":
-				// A camera may appear with either: ask for it by key.
-				if id, err := decimalID(note.ParticipantID); err == nil && id != gen.signal.Self() && gen.noteParticipant(id) {
-					gen.subscribeAll()
-				}
-			case noteProducer:
-				s.onProducerUpdated(gen, note)
-			case "hungup":
-				if id, err := decimalID(note.ParticipantID); err == nil {
-					gen.removeStream(id)
-				}
-			}
+			s.onNotification(gen, note)
 		case <-gen.signal.Closed():
 			// The supervisor owns the verdict: a rejoin is asked for, and the
 			// session only ends through its limit or the caller's policy.
 			s.linkLost(gen, reasonSignalingClosed)
 			return
+		}
+	}
+}
+
+// onNotification follows who is in the conversation, and the SFU's offers.
+func (s *Session) onNotification(gen *generation, note notification) {
+	switch note.Notification {
+	case "participant-joined", "media-settings-changed":
+		// A camera may appear with either: ask for it by key.
+		if id, err := decimalID(note.ParticipantID); err == nil && id != gen.self() && gen.noteParticipant(id) {
+			gen.subscribeAll()
+		}
+	case noteProducer:
+		s.onProducerUpdated(gen, note)
+	case "hungup":
+		if id, err := decimalID(note.ParticipantID); err == nil {
+			gen.giveBack(id)
 		}
 	}
 }
@@ -599,31 +617,8 @@ func (s *Session) onServiceFrame(gen *generation, data []byte) {
 	if len(entries) == 0 {
 		return
 	}
-	gen.registryMu.Lock()
-	for key, id := range entries {
-		gen.registry[key] = id
-		logger.Debugf("vkcalls: registry %s -> %d", streamKind(key), id)
-	}
-	gen.registryMu.Unlock()
+	gen.nameStreams(entries)
 	gen.subscribeAll()
-}
-
-// removeStream drops a hung-up participant's stream from the subscription.
-// Registry keys are typed with a participant-type prefix ("u" for USER)
-// before the numeric id.
-func (gen *generation) removeStream(participant string) {
-	prefixes := []string{"u" + participant + ":", participant + ":"}
-	gen.registryMu.Lock()
-	delete(gen.participants, participant)
-	delete(gen.registry, "u"+participant)
-	for key := range gen.registry {
-		for _, prefix := range prefixes {
-			if len(key) > len(prefix) && key[:len(prefix)] == prefix {
-				delete(gen.registry, key)
-			}
-		}
-	}
-	gen.registryMu.Unlock()
 }
 
 // nextSeq takes the next producerCommand sequence number; every command on
@@ -671,57 +666,6 @@ func (gen *generation) perfStatLoop() {
 			gen.lose(reason)
 		}
 	}
-}
-
-// subscribeAll sends the update-display-layout producer command for every
-// registry stream. The SFU forwards exactly what the layout lists; without
-// it nothing flows (spike hybrid-03…11).
-func (gen *generation) subscribeAll() {
-	gen.registryMu.Lock()
-	entries := layoutEntries(gen.registry, gen.participantList())
-	gen.commandSeq++
-	sequence := gen.commandSeq % commandSeqMod
-	gen.registryMu.Unlock()
-	if len(entries) == 0 {
-		return
-	}
-	frame, err := EncodeLayout(sequence, entries)
-	if err != nil {
-		logger.Debugf("vkcalls: layout encode: %v", err)
-		return
-	}
-	if gen.command == nil || gen.command.ReadyState() != webrtc.DataChannelStateOpen {
-		return
-	}
-	if err := gen.command.Send(frame); err != nil {
-		logger.Debugf("vkcalls: layout send: %v", err)
-		return
-	}
-	logger.Debugf("vkcalls: layout %d sent for %d streams", sequence, len(entries))
-}
-
-// noteParticipant records another participant and says whether it is new.
-func (gen *generation) noteParticipant(id string) bool {
-	gen.registryMu.Lock()
-	defer gen.registryMu.Unlock()
-	if gen.participants[id] {
-		return false
-	}
-	if gen.participants == nil {
-		gen.participants = map[string]bool{}
-	}
-	gen.participants[id] = true
-	return true
-}
-
-// participantList is the participants noted so far; the caller holds
-// registryMu.
-func (gen *generation) participantList() []string {
-	out := make([]string, 0, len(gen.participants))
-	for id := range gen.participants {
-		out = append(out, id)
-	}
-	return out
 }
 
 // reconnectAttempt asks the session's supervisor for a rejoin on behalf of

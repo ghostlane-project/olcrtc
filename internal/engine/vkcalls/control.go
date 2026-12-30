@@ -27,8 +27,10 @@ var (
 const registryKind = 1
 
 // Registry maps SFU stream descriptions to the compact ids this consumer
-// must address them by in update-display-layout.
-type Registry map[string]uint8
+// must address them by in update-display-layout. The SFU counts them up, one
+// for every stream it ever named to this consumer, and never uses one twice:
+// a session that stays in a conversation for days gets into the thousands.
+type Registry map[string]uint32
 
 // ParseRegistry decodes a kind-1 producerNotification frame. Any other kind
 // returns an empty registry and no error: frames of other kinds are expected
@@ -86,16 +88,22 @@ func readRegistryKey(frame []byte, pos int) (string, int, error) {
 }
 
 // readRegistryID reads the compact id at pos: a positive fixint, or the
-// uint8 form the encoder picks from 128 on.
-func readRegistryID(frame []byte, pos int) (uint8, int, error) {
-	switch {
-	case pos >= len(frame):
+// uint8, uint16 and uint32 forms the encoder picks from 128, 256 and 65536 on.
+func readRegistryID(frame []byte, pos int) (uint32, int, error) {
+	if pos >= len(frame) {
 		return 0, 0, ErrRegistryShort
-	case frame[pos] < 0x80:
-		return frame[pos], pos + 1, nil
-	case frame[pos] == 0xCC && pos+1 < len(frame):
-		return frame[pos+1], pos + 2, nil
-	case frame[pos] == 0xCC:
+	}
+	marker, rest := frame[pos], frame[pos+1:]
+	switch {
+	case marker < 0x80:
+		return uint32(marker), pos + 1, nil
+	case marker == 0xCC && len(rest) >= 1:
+		return uint32(rest[0]), pos + 2, nil
+	case marker == 0xCD && len(rest) >= 2:
+		return uint32(binary.BigEndian.Uint16(rest)), pos + 3, nil
+	case marker == 0xCE && len(rest) >= 4:
+		return binary.BigEndian.Uint32(rest), pos + 5, nil
+	case marker >= 0xCC && marker <= 0xCE:
 		return 0, 0, ErrRegistryShort
 	default:
 		return 0, 0, ErrRegistryShape
@@ -105,11 +113,14 @@ func readRegistryID(frame []byte, pos int) (uint8, int, error) {
 // LayoutEntry is one stream subscription: the tile priority and the size the
 // consumer displays it at, which the SFU uses to pick a simulcast layer.
 // ByCompact selects the compact-id addressing the SFU honours (the SDK's
-// form); the fixstr key form is kept for diagnostics.
+// form); a stream the registry does not name yet goes by its fixstr key.
+// Stop asks the SFU to stop the stream and gives its place back; the size and
+// the priority say nothing then.
 type LayoutEntry struct {
 	Key       string
-	Compact   uint8
+	Compact   uint32
 	ByCompact bool
+	Stop      bool
 	Priority  int
 	Width     int
 	Height    int
@@ -119,7 +130,7 @@ type LayoutEntry struct {
 // [cmdType=0, 0, sequence, nil, [bin(layout)…], nil]. Each layout blob is the
 // stream key (compact int, or fixstr), variant 0, then priority, width,
 // height and fit (nil when unset) — the field order the SDK serializer
-// writes.
+// writes. A stopped stream is its key and variant 1.
 func EncodeLayout(sequence int, entries []LayoutEntry) ([]byte, error) {
 	if len(entries) == 0 {
 		return nil, ErrLayoutNoStream
@@ -140,7 +151,7 @@ func EncodeLayout(sequence int, entries []LayoutEntry) ([]byte, error) {
 		blob := make([]byte, 0, 32)
 		switch {
 		case e.ByCompact:
-			blob = append(blob, e.Compact)
+			blob = appendMPInt(blob, int(e.Compact))
 		case e.Key != "":
 			if len(e.Key) >= 32 {
 				return nil, fmt.Errorf("%w: %d bytes", ErrLayoutKeyLong, len(e.Key))
@@ -150,15 +161,7 @@ func EncodeLayout(sequence int, entries []LayoutEntry) ([]byte, error) {
 		default:
 			return nil, ErrLayoutNoStream
 		}
-		blob = append(blob, 0x00) // variant 0: set the tile layout
-		blob = appendMPInt(blob, e.Priority)
-		if e.Width > 0 && e.Height > 0 {
-			blob = appendMPInt(blob, e.Width)
-			blob = appendMPInt(blob, e.Height)
-		} else {
-			blob = append(blob, 0xC0, 0xC0)
-		}
-		blob = append(blob, 0x00) // fit=cv
+		blob = appendTile(blob, e)
 		if len(blob) >= 256 {
 			return nil, ErrLayoutKeyLong
 		}
@@ -166,6 +169,23 @@ func EncodeLayout(sequence int, entries []LayoutEntry) ([]byte, error) {
 		out = append(out, blob...)
 	}
 	return append(out, 0xC0), nil
+}
+
+// appendTile writes what is asked of the stream named before it: variant 1
+// stops it and is all there is, variant 0 sets its tile layout.
+func appendTile(blob []byte, e LayoutEntry) []byte {
+	if e.Stop {
+		return append(blob, 0x01)
+	}
+	blob = append(blob, 0x00)
+	blob = appendMPInt(blob, e.Priority)
+	if e.Width > 0 && e.Height > 0 {
+		blob = appendMPInt(blob, e.Width)
+		blob = appendMPInt(blob, e.Height)
+	} else {
+		blob = append(blob, 0xC0, 0xC0)
+	}
+	return append(blob, 0x00) // fit=cv
 }
 
 // appendMPInt writes a small non-negative int in the wire's compact form:
