@@ -69,11 +69,10 @@ same engine. v0.11.1 is v0.11.0 with changes to the gate and the tests only.
 
 ## Release notes that need an action
 
-- **The next version (session keys, server identity)**: none is required; old
-  and new ends work together, and two current ends give each session keys of
-  its own. To use a server identity, upgrade the server's binary first, then
-  add `crypto.identity_file` to its config (an older binary rejects the key),
-  then hand clients the public half.
+- **v0.22.0**: none is required; old and new ends work together, and two
+  current ends give each session keys of its own. To use a server identity,
+  upgrade the server's binary first, then add `crypto.identity_file` to its
+  config (an older binary rejects the key), then hand clients the public half.
 - **v0.21.0**: none is required; old and new ends work together. On a host
   whose firewall lets in one range of UDP ports, name it in
   `net.ice_udp_ports`: a DION call whose ports are refused goes through a
