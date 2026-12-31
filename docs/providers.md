@@ -42,7 +42,7 @@ names each:
 | provider | engine | notes |
 |---|---|---|
 | `jitsi` | `jitsi` | upstream carrier; instance pools in [`jitsi.instances.yaml`](./jitsi.instances.yaml) |
-| `telemost` | `goolom` | the relay currently forwards a guest's track only as a trickle ([#58](https://github.com/ghostlane-project/olcrtc/issues/58)) |
+| `telemost` | `goolom` | the relay drops most keyframes and holds a track for a moment after each, so `vp8channel` marks a frame as one only at the start and when the relay asks for it ([#112](https://github.com/ghostlane-project/olcrtc/issues/112)); both ends need an engine that does |
 | `wbstream` | `livekit` | needs a WB account token |
 | `salutejazz` | `salutejazz` | LiveKit-protocol SFU behind Sber's TURN; relay window per destination ([#49](https://github.com/ghostlane-project/olcrtc/issues/49)); Sber has refused to make an anonymous room since 2026-11-29 |
 | `vkcalls` | `vkcalls` | VK Calls rooms; VK has refused every guest since 2026-12-02 (error 960, "Call requires auth") |

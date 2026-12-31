@@ -3,6 +3,7 @@ package common
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/pion/webrtc/v4"
 
@@ -88,6 +89,29 @@ func VideoCodec(session any) string {
 		return ""
 	}
 	return selector.VideoCodec()
+}
+
+// SparesKeyframes says whether the engine's relay takes few keyframes
+// (engine.KeyframeSparing).
+func (v *EngineVideoSession) SparesKeyframes() bool {
+	sparing, ok := v.session.(engine.KeyframeSparing)
+	return ok && sparing.SparesKeyframes()
+}
+
+// RelayDelay forwards how much longer a round trip gets in the engine's relay
+// under load, 0 when it names nothing.
+func (v *EngineVideoSession) RelayDelay() time.Duration {
+	return RelayDelay(v.session)
+}
+
+// RelayDelay reads the delay a session names for its relay, 0 for a session
+// that names none.
+func RelayDelay(session any) time.Duration {
+	delayed, ok := session.(engine.RelayDelayed)
+	if !ok {
+		return 0
+	}
+	return delayed.RelayDelay()
 }
 
 // SetKeyframeRequestHandler forwards cb to an engine that reports its relay's

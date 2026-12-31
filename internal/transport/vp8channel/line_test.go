@@ -98,6 +98,38 @@ func TestLineWindowKeepsNoQueueInASlowLine(t *testing.T) {
 	}
 }
 
+// TestLineWindowTakesTheRelaysDelayForNoQueue: a relay that holds what it
+// forwards under load, now and then for a moment not, looks like a line with a
+// queue, and a fast path is left with a tenth of its rate. A window that knows
+// of the delay grows all the same, and takes for a queue what comes on top of
+// it.
+func TestLineWindowTakesTheRelaysDelayForNoQueue(t *testing.T) {
+	const near, relay, slack = 113 * time.Millisecond, 350 * time.Millisecond, 600 * time.Millisecond
+	// The rate of the tenth of ten rounds.
+	fast := func(slack time.Duration) float64 {
+		r := lineRun{w: lineWindow{slack: slack}}
+		var came float64
+		for range 10 {
+			held, _ := r.drive(someLine{near + relay, 100}, 1500*time.Millisecond)
+			free, _ := r.drive(someLine{near, 100}, 500*time.Millisecond)
+			came = (3*held + free) / 4
+		}
+		return came
+	}
+	if came := fast(0); came > 5 {
+		t.Errorf("%.1f Mbit/s with the delay taken for a queue: the relay here is not like the one there is", came)
+	}
+	if came := fast(slack); came < 18 {
+		t.Errorf("%.1f Mbit/s over a fast path", came)
+	}
+	r := lineRun{w: lineWindow{slack: slack}}
+	r.drive(someLine{near + relay, 5}, 8*time.Second)
+	came, longest := r.drive(someLine{near + relay, 5}, 16*time.Second)
+	if allowed := (near+relay+slack+lineQueued)*9/8 + time.Second/60; came < 4.8 || longest > allowed {
+		t.Errorf("%.1f Mbit/s over a line of 5, a round trip of %s, want at most %s", came, longest, allowed)
+	}
+}
+
 // TestLineWindowFollowsItsPath: a phone comes from a slow network to a fast
 // one, and from a near cell to a far one. The first is a round trip that gets
 // shorter, and the window grows by no more than a quarter at a time. The

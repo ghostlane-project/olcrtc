@@ -32,13 +32,17 @@ type writerState struct {
 //
 // ai-generated: the constructor, with the data lane.
 func newWriterState(p *streamTransport) *writerState {
+	p.startWithKeyframe()
+	gap := max(int(keyframeRequestGap/p.frameInterval), 1)
 	return &writerState{
 		p:                   p,
 		keepaliveEvery:      max(int(keepaliveIdlePeriod/p.frameInterval), 1),
 		forceKeepaliveEvery: max(int(forceKeepalivePeriod/p.frameInterval), 1),
-		keyframeGap:         max(int(keyframeRequestGap/p.frameInterval), 1),
+		keyframeGap:         gap,
+		ticksSinceKeepalive: gap, // so the first keyframe wanted is the first frame
 		data: dataLane{
 			out: p.data.out, acks: p.data.acks, conn: p.dataConn, window: p.dataWindow, trip: p.dataTrip, name: "data",
+			line: lineWindow{slack: p.relayDelay},
 		},
 	}
 }
@@ -86,7 +90,8 @@ func (p *streamTransport) writeSampleLocked(data []byte) bool {
 
 // writeKeyframeLocked writes a frame the relay has to count as a keyframe:
 // the periodic one that keeps it forwarding, and the answer to its request.
-// On the transport's own VP8 every frame is one already.
+// On the transport's own VP8 every frame is one already, unless the relay
+// takes few of them.
 func (p *streamTransport) writeKeyframeLocked(data []byte) bool {
 	return p.writeLocked(data, true)
 }
@@ -100,6 +105,10 @@ func (p *streamTransport) writeLocked(data []byte, keyframe bool) bool {
 	if p.carrier != nil && p.carrier.dress != nil {
 		p.dressBuf = p.carrier.dress(p.dressBuf, data, keyframe)
 		data = p.dressBuf
+	} else if !keyframe && p.carrier.sparesKeyframes() && len(data) > 0 {
+		// In place: the frame is the caller's own, and one that is written again
+		// says the same.
+		data[0] |= vp8Interframe
 	}
 	// ai-generated: the charge and the written result (olcrtc#26). Every
 	// sample this transport publishes passes here, so this is where the rate
@@ -134,18 +143,24 @@ func (p *streamTransport) readyToSend(frame []byte) bool {
 // A relay that asks for one (requestKeyframe) is answered on the next tick
 // rather than at the next beat, keyframeGap ticks after the last at the
 // soonest: until it has a keyframe it forwards nothing of the track.
+//
+// To a relay that takes few keyframes the beat is a frame like any other: it
+// tells the peer that this end is there, and the relay asks when it is
+// keyframes it wants. A client nobody has answered yet goes on sending them,
+// should a request have got lost.
 func (w *writerState) forceKeepalive() {
 	w.ticksSinceKeepalive++
-	due := w.ticksSinceKeepalive >= w.forceKeepaliveEvery
-	if !due && w.ticksSinceKeepalive >= w.keyframeGap && w.p.keyframeWanted.Load() {
-		due = true
+	asked := w.ticksSinceKeepalive >= w.keyframeGap && w.p.keyframeWanted.Load()
+	if !asked && w.ticksSinceKeepalive < w.forceKeepaliveEvery {
+		return
 	}
-	if !due {
+	w.ticksSinceKeepalive = 0
+	hdr := w.p.epochHeader()
+	if !asked && w.p.carrier.sparesKeyframes() && (w.p.serverMode || w.p.peerConfirmed.Load()) {
+		_ = w.p.writeSampleLocked(hdr[:])
 		return
 	}
 	w.p.keyframeWanted.Store(false)
-	w.ticksSinceKeepalive = 0
-	hdr := w.p.epochHeader()
 	_ = w.p.writeKeyframeLocked(hdr[:])
 }
 
@@ -154,6 +169,14 @@ func (w *writerState) forceKeepalive() {
 // is, as before.
 func (p *streamTransport) requestKeyframe() {
 	if p.carrier.answersKeyframeRequests() {
+		p.keyframeWanted.Store(true)
+	}
+}
+
+// startWithKeyframe has a track begin with a keyframe where the frames after
+// it are none.
+func (p *streamTransport) startWithKeyframe() {
+	if p.carrier.sparesKeyframes() {
 		p.keyframeWanted.Store(true)
 	}
 }

@@ -40,7 +40,7 @@
 | провайдер | движок | примечания |
 |---|---|---|
 | `jitsi` | `jitsi` | карьер из upstream; пул инстансов в [`jitsi.instances.yaml`](./jitsi.instances.yaml) |
-| `telemost` | `goolom` | релей сейчас пересылает публикуемый трек гостя лишь жалкой струйкой ([#58](https://github.com/ghostlane-project/olcrtc/issues/58)) |
+| `telemost` | `goolom` | релей отбрасывает большую часть ключевых кадров и ненадолго придерживает трек после каждого, поэтому `vp8channel` помечает кадр ключевым только в начале и по просьбе релея ([#112](https://github.com/ghostlane-project/olcrtc/issues/112)); такой движок нужен обеим сторонам |
 | `wbstream` | `livekit` | нужен токен WB-аккаунта |
 | `salutejazz` | `salutejazz` | SFU на протоколе LiveKit за TURN Сбера; окно релея на получателя ([#49](https://github.com/ghostlane-project/olcrtc/issues/49)); с 2026-11-29 Сбер отказывается создавать анонимную комнату |
 | `vkcalls` | `vkcalls` | комнаты VK Calls; с 2026-12-02 VK отказывает каждому гостю (ошибка 960, "Call requires auth") |

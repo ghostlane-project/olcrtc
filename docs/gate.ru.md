@@ -45,7 +45,7 @@ go test -count=1 -tags olcrtc_lean -timeout 45m ./internal/gate -run '^TestGate$
 | `-olcrtc.gate` | выключен | запуск гейта |
 | `-olcrtc.gate-target` | `local` | `local`: дочерний сервер на каждую пару; `link`: сервер за ссылкой `olcrtc://` |
 | `-olcrtc.gate-dir` | `gate-artifacts` | куда пишутся отчёт и очищенные логи; относительный путь считается от корня модуля |
-| `-olcrtc.gate-providers` | `jitsi,mtslink,dion,ktalk,vkteams,bitrix24` | провайдеры локальной цели, по очереди. `wbstream`, `telemost`, `max`, `salutejazz` и `vkcalls` поддерживаются, но в умолчание не входят, и каждый идёт только когда назван: SaluteJazz не создаёт анонимную комнату (`403 anonymous rooms are disabled`, с 29.11.2026), VK отказывает любому гостю (ошибка 960, со 02.12.2026), WB Stream 10.10.2026 закрыл бету для всех, кроме своих сотрудников, и на каждый вход отвечает 401, ретранслятор Telemost режет любой опубликованный трек до струйки (#58), а аккаунт MAX, которым входит пара, заблокирован (19.10.2026) |
+| `-olcrtc.gate-providers` | `jitsi,telemost,mtslink,dion,ktalk,vkteams,bitrix24` | провайдеры локальной цели, по очереди. `wbstream`, `max`, `salutejazz` и `vkcalls` поддерживаются, но в умолчание не входят, и каждый идёт только когда назван: SaluteJazz не создаёт анонимную комнату (`403 anonymous rooms are disabled`, с 29.11.2026), VK отказывает любому гостю (ошибка 960, со 02.12.2026), WB Stream 10.10.2026 закрыл бету для всех, кроме своих сотрудников, и на каждый вход отвечает 401, а аккаунт MAX, которым входит пара, заблокирован (19.10.2026) |
 | `-olcrtc.gate-transports` | `datachannel,seichannel,vp8channel` | транспорты локальной цели, см. [Пары](#пары); `videochannel` запускается, только если его назвать |
 | `-olcrtc.gate-clients` | свой для сборки | `cli` в обычной сборке, `mobile` в сборке `olcrtc_lean`, один вариант на процесс |
 | `-olcrtc.gate-telemost-rooms` | пусто | пул Telemost; иначе `OLCRTC_GATE_TELEMOST_ROOMS` |
@@ -126,7 +126,7 @@ go test -count=1 -tags olcrtc_lean -timeout 45m ./internal/gate -run '^TestGate$
 
 | Секрет | Обязателен | Доходит до `go test` как | Значение |
 |---|---|---|---|
-| `GATE_TELEMOST_ROOMS` | да | `OLCRTC_GATE_TELEMOST_ROOMS` | пул Telemost: id или URL комнат |
+| `GATE_TELEMOST_ROOMS` | да | `OLCRTC_GATE_TELEMOST_ROOMS` | пул Telemost: id или URL комнат. Снова в дефолтном обходе с 31.12.2026 (#112) |
 | `GATE_MTSLINK_ROOMS` | да | `OLCRTC_GATE_MTSLINK_ROOMS` | пул MTS Link: ссылки на вход (https://my.mts-link.ru/j/<owner>/<event>) в постоянные встречи. В дефолтном обходе с 11.10.2026, после live-валидации движка |
 | `GATE_KTALK_ROOMS` | да | `OLCRTC_GATE_KTALK_ROOMS` | пул Kontur Talk: ссылки на комнаты (https://<space>.ktalk.ru/<room>), в которые пускают гостей, строчными буквами, как в примере. В дефолтном обходе |
 | `GATE_DION_ROOMS` | да | `OLCRTC_GATE_DION_ROOMS` | пул DION: ссылки на вход (https://dion.vc/event/<slug>) в видеовстречи DION; голый slug или `dion://<slug>` тоже читаются. В дефолтном обходе |

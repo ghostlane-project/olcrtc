@@ -52,16 +52,15 @@ func TestMTSLinkRoomIsThePoolsJoinLink(t *testing.T) {
 }
 
 // The default walk is what a release is judged by. WB Stream closed its beta
-// to its own staff on 2026-10-10 and answers every join 401, Telemost's relay
-// cuts every published track to a trickle (#58), and the MAX account the
-// gate signs in with is locked (2026-10-19), so each is walked only when
-// named; MTS Link took WB Stream's place on the fleet and in the walk.
+// to its own staff on 2026-10-10 and answers every join 401, and the MAX
+// account the gate signs in with is locked (2026-10-19), so each is walked only
+// when named; MTS Link took WB Stream's place on the fleet and in the walk.
 func TestTheDefaultWalkHasMTSLinkAndLeavesWBStreamToBeNamed(t *testing.T) {
 	walk := localProviders()
 	if !slices.Contains(walk, "mtslink") {
 		t.Fatalf("default walk %v lacks mtslink", walk)
 	}
-	for _, out := range []string{"wbstream", "telemost", "max"} {
+	for _, out := range []string{"wbstream", "max"} {
 		if slices.Contains(walk, out) {
 			t.Fatalf("default walk %v still has %s, whose cells can only fail today", walk, out)
 		}

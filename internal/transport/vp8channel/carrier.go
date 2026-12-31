@@ -64,6 +64,10 @@ type carrier struct {
 	// keyframes says the relay asks for keyframes (RTCP PLI) and forwards
 	// nothing of a track until one arrives, so a request is answered at once.
 	keyframes bool
+	// sparing says the relay takes few keyframes (engine.KeyframeSparing): a
+	// frame says it is one only where it has to be. For the transport's own
+	// VP8 alone, whose frames can say either; keyframes goes with it.
+	sparing bool
 }
 
 // carrierFor is the carrier for the codec an engine names; none named is VP8.
@@ -124,6 +128,9 @@ func (c *carrier) assembler() frameAssembler {
 
 // answersKeyframeRequests says whether a relay's keyframe request is answered.
 func (c *carrier) answersKeyframeRequests() bool { return c != nil && c.keyframes }
+
+// sparesKeyframes says whether a frame is a keyframe only where it has to be.
+func (c *carrier) sparesKeyframes() bool { return c != nil && c.sparing }
 
 // vp9Head is a real libvpx keyframe of a black 320x180 picture, what a browser
 // encodes for one (WebCodecs, vp09.00.10.08). MTS Link's SFU forwards a track

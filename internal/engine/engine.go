@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/pion/webrtc/v4"
 
@@ -187,6 +188,24 @@ type VideoCodecSelector interface {
 // engine's own goroutine; it must not block.
 type KeyframeRequestSource interface {
 	SetKeyframeRequestHandler(cb func())
+}
+
+// KeyframeSparing is implemented by engines whose relay goes by what the frames
+// of a track say they are: it hands on those that build on an earlier one,
+// drops most keyframes, and forwards nothing for a moment after one. A
+// transport that dresses its bytes as video asks its session, and where it is
+// so a frame says it is a keyframe only at the start and when the relay asks
+// for one (KeyframeRequestSource).
+type KeyframeSparing interface {
+	SparesKeyframes() bool
+}
+
+// RelayDelayed is implemented by engines whose relay holds what it forwards
+// for longer the more there is of it. A transport that takes a round trip
+// getting longer for a queue asks its session how much of that is the relay's.
+type RelayDelayed interface {
+	// RelayDelay is how much longer a round trip gets in the relay under load.
+	RelayDelay() time.Duration
 }
 
 // LinkLossSource is implemented by engines that can find their link lost
