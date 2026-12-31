@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/pion/rtp"
 	"github.com/pion/rtp/codecs"
@@ -433,5 +435,117 @@ func TestAKeyframeRequestOnTheVP8CarrierIsIgnored(t *testing.T) {
 	w.forceKeepalive()
 	if writes != 0 {
 		t.Fatal("a keyframe request changed what the VP8 carrier writes")
+	}
+}
+
+// sparingTransport is a transport on a relay that takes few keyframes, with
+// what it writes.
+func sparingTransport(t *testing.T) (*streamTransport, *[][]byte) {
+	t.Helper()
+	c, err := carrierFor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.sparing, c.keyframes = true, true
+	written := &[][]byte{}
+	tr := &streamTransport{carrier: c, bindingToken: 7, localEpoch: 9, frameInterval: time.Second / 60}
+	tr.data = newDataPlane(16, func([]byte) {})
+	tr.sampleWriter = func(data []byte) bool {
+		*written = append(*written, append([]byte(nil), data...))
+		return true
+	}
+	return tr, written
+}
+
+func headerOf(tr *streamTransport) []byte {
+	hdr := tr.epochHeader()
+	return hdr[:]
+}
+
+func isVP8Keyframe(frame []byte) bool { return frame[0]&vp8Interframe == 0 }
+
+// A relay that takes few keyframes is told which frames are none: a frame says
+// it is one at the start and when the relay asks, and the beat that tells the
+// peer this end is there goes on as a frame like any other.
+func TestFewFramesSayTheyAreKeyframes(t *testing.T) {
+	tr, written := sparingTransport(t)
+	tr.peerConfirmed.Store(true)
+	w := newWriterState(tr)
+	keyframes := func(ticks int) []int {
+		*written = nil
+		for range ticks {
+			w.forceKeepalive()
+			_ = tr.writeSampleLocked(append(headerOf(tr), "data"...))
+		}
+		var at []int
+		for i, frame := range *written {
+			if isVP8Keyframe(frame) {
+				at = append(at, i)
+			}
+			if token, src, _, ok := parseEpochHeader(frame); !ok || token != 7 || src != 9 {
+				t.Fatalf("frame %d is not read as it was: %x", i, frame)
+			}
+		}
+		return at
+	}
+	if at := keyframes(1200); !slices.Equal(at, []int{0}) {
+		t.Fatalf("keyframes at %v of the first 20 seconds, want the first frame alone", at)
+	}
+	if beats := len(*written) - 1200; beats < 10 {
+		t.Fatalf("%d beats in 20 seconds", beats)
+	}
+	tr.requestKeyframe()
+	if at := keyframes(60); len(at) != 1 || at[0] > 6 {
+		t.Fatalf("keyframes at %v after a request, want one within a tenth of a second", at)
+	}
+	// The track of a new connection begins like the first one.
+	tr.startWithKeyframe()
+	if at := keyframes(60); len(at) != 1 || at[0] > 6 {
+		t.Fatalf("keyframes at %v after a reconnect", at)
+	}
+}
+
+// A client that nobody has answered may have lost the relay's request, or its
+// answer: it goes on with a keyframe a beat until it is heard.
+func TestAClientNobodyAnswersGoesOnWithKeyframes(t *testing.T) {
+	tr, written := sparingTransport(t)
+	w := newWriterState(tr)
+	for range 600 {
+		w.forceKeepalive()
+	}
+	for i, frame := range *written {
+		if !isVP8Keyframe(frame) {
+			t.Fatalf("beat %d of a client nobody answers is no keyframe", i)
+		}
+	}
+	if len(*written) != 5 {
+		t.Fatalf("%d beats in ten seconds, want one at the start and one every two", len(*written))
+	}
+	tr.peerConfirmed.Store(true)
+	*written = nil
+	for range 600 {
+		w.forceKeepalive()
+	}
+	for i, frame := range *written {
+		if isVP8Keyframe(frame) {
+			t.Fatalf("beat %d of a client that was heard is a keyframe", i)
+		}
+	}
+}
+
+// Every other relay is sent what it was: frames that all say they are
+// keyframes.
+func TestAFrameSaysItIsAKeyframeWhereTheRelayTakesThem(t *testing.T) {
+	tr, written := sparingTransport(t)
+	tr.carrier.sparing, tr.carrier.keyframes = false, false
+	w := newWriterState(tr)
+	for range 600 {
+		w.forceKeepalive()
+		_ = tr.writeSampleLocked(append(headerOf(tr), "data"...))
+	}
+	for i, frame := range *written {
+		if !isVP8Keyframe(frame) {
+			t.Fatalf("frame %d says it is no keyframe", i)
+		}
 	}
 }

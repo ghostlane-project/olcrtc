@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
@@ -35,6 +36,11 @@ const (
 	minTelemetryInterval       = time.Second
 	maxTelemetryInterval       = 5 * time.Minute
 	defaultBufferHighWaterMark = 512 * 1024
+
+	// relayDelay is how much longer a round trip gets in the SFU under load:
+	// some 400 ms for as long as the load lasts, and up to 700 when it begins
+	// (olcrtc#112).
+	relayDelay = 600 * time.Millisecond
 
 	wsReadTimeout      = 60 * time.Second
 	wsWriteTimeout     = 15 * time.Second
@@ -98,6 +104,7 @@ type Session struct {
 	pion engine.PionSession // ai-generated: replaces dtlsProfile (net.ice_local_ip)
 	engine.Reconnector
 	engine.VideoTrackState
+	keyframe atomic.Pointer[func()]
 
 	name             string
 	mediaServerURL   string
@@ -406,9 +413,11 @@ func (s *Session) AddVideoTrack(track webrtc.TrackLocal) error {
 	if pub == nil {
 		return nil
 	}
-	if _, err := pub.AddTrack(track); err != nil {
+	sender, err := pub.AddTrack(track)
+	if err != nil {
 		return fmt.Errorf("failed to add track: %w", err)
 	}
+	go s.readRTCP(sender)
 	return nil
 }
 
@@ -431,17 +440,46 @@ func (s *Session) attachPendingVideoTracks(pub *webrtc.PeerConnection) error {
 			attachErr = fmt.Errorf("add video track: %w", err)
 			return
 		}
-		s.drainPublisherRTCP(sender)
+		go s.readRTCP(sender)
 	})
 	return attachErr
 }
 
-// drainPublisherRTCP reads (and discards) RTCP feedback the SFU sends for our
-// published track. The read is required so the interceptor chain keeps
-// processing incoming RTCP; without an active reader it stalls.
-func (s *Session) drainPublisherRTCP(sender *webrtc.RTPSender) {
-	if sender == nil {
+// readRTCP reads what the SFU says about a published track until the sender
+// closes - which also feeds the interceptors, that stall without a reader -
+// and passes its keyframe requests on.
+func (s *Session) readRTCP(sender *webrtc.RTPSender) {
+	for {
+		packets, _, err := sender.ReadRTCP()
+		if err != nil {
+			return
+		}
+		for _, packet := range packets {
+			switch packet.(type) {
+			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
+				if cb := s.keyframe.Load(); cb != nil {
+					(*cb)()
+				}
+			}
+		}
+	}
+}
+
+// SetKeyframeRequestHandler implements engine.KeyframeRequestSource: the SFU
+// asks for a keyframe when a track begins and when somebody comes to watch it.
+func (s *Session) SetKeyframeRequestHandler(cb func()) {
+	if cb == nil {
+		s.keyframe.Store(nil)
 		return
 	}
-	go engine.DrainRTCP(sender)
+	s.keyframe.Store(&cb)
 }
+
+// SparesKeyframes implements engine.KeyframeSparing. Of a track whose every
+// frame says it is a keyframe the SFU has forwarded a trickle since October
+// 2026, and after each one it does forward the track stands still for some
+// 300 ms (olcrtc#58, olcrtc#112).
+func (*Session) SparesKeyframes() bool { return true }
+
+// RelayDelay implements engine.RelayDelayed.
+func (*Session) RelayDelay() time.Duration { return relayDelay }

@@ -229,6 +229,9 @@ type streamTransport struct {
 	// with: a round trip of the ceiling when there is one, the relay's own
 	// appetite when there is not. ai-generated: this field (olcrtc#26).
 	sendWindow int
+	// relayDelay is how much longer a round trip gets in the relay itself under
+	// load, which a lane does not take for a queue (line.go).
+	relayDelay time.Duration
 
 	// peers holds one session per remote epoch in server mode. Each session
 	// owns an isolated bulk KCP plus, once the peer starts handshaking, its
@@ -276,6 +279,10 @@ func New(ctx context.Context, cfg transport.Config) (transport.Transport, error)
 		return nil, fmt.Errorf("build video track: %w", err)
 	}
 
+	if stream.SparesKeyframes() && ride.dress == nil {
+		ride.sparing, ride.keyframes = true, true
+	}
+
 	tr := newStreamTransport(stream, track, cfg, opts)
 	tr.carrier = ride
 	if ride.answersKeyframeRequests() {
@@ -316,6 +323,7 @@ func newStreamTransport(
 		batchSize:        opts.BatchSize,
 		bindingToken:     channelBindingToken(cfg),
 		limiter:          limiter,
+		relayDelay:       common.RelayDelay(stream),
 		sendWindow:       kcpSendWindow(limiter != nil),
 		localEpoch:       randomEpoch(),
 		peerRestartGrace: defaultPeerRestartGrace,
@@ -530,6 +538,7 @@ var _ transport.LinkLossReporter = (*streamTransport)(nil)
 func (p *streamTransport) SetReconnectCallback(cb func()) {
 	p.stream.SetReconnectCallback(func() {
 		p.restartPlanes()
+		p.startWithKeyframe()
 		if cb != nil {
 			cb()
 		}

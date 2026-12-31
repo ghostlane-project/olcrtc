@@ -13,6 +13,10 @@ var vp8Keepalive = []byte{ //nolint:gochecknoglobals // package-level state inte
 	0x99, 0x84, 0x88, 0xfc,
 }
 
+// vp8Interframe is the bit of a VP8 frame's first byte that says the frame
+// builds on the one before it; a keyframe has it clear.
+const vp8Interframe = 0x01
+
 // KCP data frames are disguised as valid VP8 frames so Telemost SFU lets them
 // through. The SFU validates the VP8 bitstream and drops frames that don't
 // look like real VP8 - so we prepend the keepalive keyframe and append our
