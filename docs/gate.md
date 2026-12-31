@@ -45,7 +45,7 @@ go test -count=1 -tags olcrtc_lean -timeout 45m ./internal/gate -run '^TestGate$
 | `-olcrtc.gate` | off | run the gate |
 | `-olcrtc.gate-target` | `local` | `local`: a child server per pair; `link`: the server behind an `olcrtc://` link |
 | `-olcrtc.gate-dir` | `gate-artifacts` | where the report and the scrubbed logs go; a relative path is taken from the module root |
-| `-olcrtc.gate-providers` | `jitsi,mtslink,dion,ktalk,vkteams,bitrix24` | providers of the local target, run one after another. `wbstream`, `telemost`, `max`, `salutejazz` and `vkcalls` are carried and left out of the default, and each runs only when named: SaluteJazz refuses to make an anonymous room (`403 anonymous rooms are disabled`, since 2026-11-29), VK refuses every guest (error 960, since 2026-12-02), WB Stream closed its beta to its own staff on 2026-10-10 and answers every join 401, Telemost's relay cuts every published track to a trickle (#58), and the MAX account the pair signs in with is locked (2026-10-19) |
+| `-olcrtc.gate-providers` | `jitsi,telemost,mtslink,dion,ktalk,vkteams,bitrix24` | providers of the local target, run one after another. `wbstream`, `max`, `salutejazz` and `vkcalls` are carried and left out of the default, and each runs only when named: SaluteJazz refuses to make an anonymous room (`403 anonymous rooms are disabled`, since 2026-11-29), VK refuses every guest (error 960, since 2026-12-02), WB Stream closed its beta to its own staff on 2026-10-10 and answers every join 401, and the MAX account the pair signs in with is locked (2026-10-19) |
 | `-olcrtc.gate-transports` | `datachannel,seichannel,vp8channel` | transports of the local target, see [Pairs](#pairs); `videochannel` runs only when named |
 | `-olcrtc.gate-clients` | the build's own | `cli` in a default build, `mobile` in an `olcrtc_lean` one, one flavour per process |
 | `-olcrtc.gate-telemost-rooms` | empty | Telemost pool; else `OLCRTC_GATE_TELEMOST_ROOMS` |
@@ -126,7 +126,7 @@ Secrets of the engine repository (Settings > Secrets and variables > Actions) fo
 
 | Secret | Required | Reaches `go test` as | Value |
 |---|---|---|---|
-| `GATE_TELEMOST_ROOMS` | yes | `OLCRTC_GATE_TELEMOST_ROOMS` | Telemost pool: ids or room URLs |
+| `GATE_TELEMOST_ROOMS` | yes | `OLCRTC_GATE_TELEMOST_ROOMS` | Telemost pool: ids or room URLs. In the default walk again since 2026-12-31 (#112) |
 | `GATE_MTSLINK_ROOMS` | yes | `OLCRTC_GATE_MTSLINK_ROOMS` | MTS Link pool: event join links (https://my.mts-link.ru/j/<owner>/<event>) of endless meetings. In the default walk since 2026-10-11, after the engine's live validation |
 | `GATE_KTALK_ROOMS` | yes | `OLCRTC_GATE_KTALK_ROOMS` | Kontur Talk pool: room links (https://<space>.ktalk.ru/<room>) of rooms that let guests in, written lower case, as the example is. In the default walk |
 | `GATE_DION_ROOMS` | yes | `OLCRTC_GATE_DION_ROOMS` | DION pool: join links (https://dion.vc/event/<slug>) of DION video meetings; a bare slug or `dion://<slug>` is read as well. In the default walk |

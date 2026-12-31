@@ -124,21 +124,21 @@ const (
 
 // localProviders is the providers a default run walks, in order
 // (-olcrtc.gate-providers). It is every provider the local target carries
-// but five, whose cells can only fail today. WB Stream closed its beta to
-// its own staff on 2026-10-10 and answers every join of ours 401. Telemost's
-// relay has cut every published track to a trickle since about 2026-10-01
-// (#58), and the platform stopped handing out its lines on 2026-10-18. The
-// MAX account the gate's pair signs in with is locked (2026-10-19).
-// SaluteJazz refuses to make an anonymous room since 2026-11-29 (403
-// "anonymous rooms are disabled"). VK refuses every guest since 2026-12-02
-// (error 960, "Call requires auth: anonymous calls are disabled"), whatever
-// the call's own guest setting says. Each is still carried, for the day that
-// changes, and walked when named.
+// but four, whose cells can only fail today. WB Stream closed its beta to
+// its own staff on 2026-10-10 and answers every join of ours 401. The MAX
+// account the gate's pair signs in with is locked (2026-10-19). SaluteJazz
+// refuses to make an anonymous room since 2026-11-29 (403 "anonymous rooms
+// are disabled"). VK refuses every guest since 2026-12-02 (error 960, "Call
+// requires auth: anonymous calls are disabled"), whatever the call's own guest
+// setting says. Each is still carried, for the day that changes, and walked
+// when named. Telemost was out from 2026-10-18 to 2026-12-31: its relay cut to
+// a trickle every track whose frames all said they were keyframes (#58, #112).
 //
-// ai-generated: Telemost, MAX, SaluteJazz and VK Calls left out of the default walk.
+// ai-generated: MAX, SaluteJazz and VK Calls left out of the default walk.
 func localProviders() []string {
 	return []string{
-		providerJitsi, providerMTSLink, providerDion, providerKtalk, providerVkTeams, providerBitrix24,
+		providerJitsi, providerTelemost, providerMTSLink, providerDion, providerKtalk, providerVkTeams,
+		providerBitrix24,
 	}
 }
 

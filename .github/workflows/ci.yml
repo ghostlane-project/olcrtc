@@ -271,20 +271,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Telemost, MAX, SaluteJazz and VK Calls are out of the default walk
-        # (internal/gate localProviders): Telemost's relay cuts every published
-        # track to a trickle (#58), the MAX account the pair signs in with is
-        # locked (2026-10-19), SaluteJazz refuses to make an anonymous room
-        # (since 2026-11-29) and VK refuses every guest (error 960, since
+        # MAX, SaluteJazz and VK Calls are out of the default walk
+        # (internal/gate localProviders): the MAX account the pair signs in
+        # with is locked (2026-10-19), SaluteJazz refuses to make an anonymous
+        # room (since 2026-11-29) and VK refuses every guest (error 960, since
         # 2026-12-02). Put each back here and in localProviders together, the
-        # day it works again.
+        # day it works again, as Telemost was on 2026-12-31 (#112).
         #
         # Kontur Talk is in it: its guests join a stock Jitsi through the
         # space's guest-session API, and its cli leg also runs S8, a client
         # forced onto the TURN-over-443 relay path. VK Teams and Bitrix24
         # joined it on 2026-12-27; Bitrix24's cli leg also runs S9 (the host
         # leaves and returns) and S10 (ten guests).
-        provider: [jitsi, mtslink, dion, ktalk, vkteams, bitrix24]
+        provider: [jitsi, telemost, mtslink, dion, ktalk, vkteams, bitrix24]
     # ai-generated: the `needs` list beyond gate-plan. The gate holds live
     # rooms, so a branch whose unit tests or lint already failed must not
     # take that slot: it cannot merge anyway. Waiting costs the two or three
