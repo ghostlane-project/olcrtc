@@ -48,6 +48,7 @@ full list.
 
 | Version | Commit | Date | Ships in |
 |---|---|---|---|
+| v0.22.1 | `381cd516` | 2026-12-30 | a server build, `v0.22.1` (the place of a VK Teams or VK Calls guest who leaves is given back, so a server hears whoever comes after; the install script's default build, #111) |
 | v0.22.0 | `9189bbb0` | 2026-12-30 | a server build, `v0.22.0` (every session runs under keys of its own, made from the room key and a key share of each end; a server given `crypto.identity_file` proves itself to a client that knows its public key, `crypto.server_key` or `%server-key=` in a link; a Bitrix24 conference page that breaks off is asked again, and a client may keep its guest between starts; the install script's default build, #107 to #109) |
 | v0.21.0 | `d7931630` | 2026-12-27 | a server build, `v0.21.0` (`vp8channel` at twice the rate: sixty frames a second by default, every packet of a frame read by itself, a send window that follows the line in front of the peer; `net.ice_udp_ports` for a host whose firewall lets in one range of ports; a dion end put out of the call while its media comes up rejoins; the install script's default build, #98 to #101) |
 | v0.20.0 | `04e465c9` | 2026-12-24 | a server build, `v0.20.0` (a new carrier: Bitrix24, `bitrix24` over `datachannel`: the server hosts a conference with a token pair it is handed, clients join it as guests; the install script's default build, #96) |
@@ -70,6 +71,10 @@ same engine. v0.11.1 is v0.11.0 with changes to the gate and the tests only.
 
 ## Release notes that need an action
 
+- **v0.23.0**: upgrade both ends of a Telemost room. Each marks the frames it
+  sends, so one new end repairs one direction, and an old end still sends the
+  way that Telemost's relay hardly forwards. No config changes. The other
+  carriers need nothing.
 - **v0.22.1**: upgrade a VK Teams or VK Calls server. On every earlier version
   one that stays in the same call hears its first 36 guests and nobody who
   comes after them, though `/stats` reads `up`; a restart helped until the
