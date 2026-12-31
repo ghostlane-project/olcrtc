@@ -38,7 +38,7 @@ func TestTheRelaysKeyframeRequestReachesTheTransport(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.StoreVideoTrack(track)
-	if err := s.setupPeerConnections(webrtc.Configuration{}); err != nil {
+	if err = s.setupPeerConnections(webrtc.Configuration{}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.closePeerConns)
@@ -84,10 +84,10 @@ func TestTheRelaysKeyframeRequestReachesTheTransport(t *testing.T) {
 
 func connect(t *testing.T, from, to *webrtc.PeerConnection) {
 	t.Helper()
-	describe := func(pc *webrtc.PeerConnection, make func() (webrtc.SessionDescription, error)) webrtc.SessionDescription {
+	describe := func(pc *webrtc.PeerConnection, write func() (webrtc.SessionDescription, error)) webrtc.SessionDescription {
 		t.Helper()
 		gathered := webrtc.GatheringCompletePromise(pc)
-		described, err := make()
+		described, err := write()
 		if err == nil {
 			err = pc.SetLocalDescription(described)
 		}
