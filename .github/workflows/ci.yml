@@ -36,28 +36,34 @@ jobs:
         with: { ref: cf51dfab67eaeb9a43b960be043fc1b7f9d87a48, path: old, submodules: recursive, persist-credentials: false }
       - uses: actions/checkout@v7
         with: { ref: f1bf7508f8565cebc38f6f167042554caae5d710, path: new, submodules: recursive, persist-credentials: false }
+      - uses: actions/checkout@v7
+        with: { ref: cf51dfab67eaeb9a43b960be043fc1b7f9d87a48, path: same, submodules: recursive, persist-credentials: false }
       - uses: actions/setup-go@v7
         with: { go-version: "1.26.x", cache-dependency-path: '*/go.sum' }
-      - name: Build both first
-        run: for t in old new; do (cd $t && go test -c -tags olcrtc_lean -o /dev/null ./internal/gate && go build -tags olcrtc_lean -o /dev/null ./cmd/olcrtc); done
+      - name: Only the download, in all three
+        run: |
+          for t in old new same; do
+            sed -i '/Register(Scenario{ID: "S[013-9]"/d; /Register(Scenario{ID: idTenGuests/d' $t/internal/gate/scenarios.go
+            grep -n 'Register(Scenario{' $t/internal/gate/scenarios.go
+            (cd $t && go test -c -tags olcrtc_lean -o /dev/null ./internal/gate && go build -tags olcrtc_lean -o /dev/null ./cmd/olcrtc)
+          done
       - name: The rooms, by turns
         env:
           OLCRTC_GATE_MTSLINK_ROOMS: ${{ secrets.GATE_MTSLINK_ROOMS }}
         run: |
           n=0
-          for t in old new new old new old old new old new; do
+          # drawn beforehand, in blocks of the three
+          for t in new same old new same old old new same old new same old same new same new old old same new same old new old same new new same old new same old same old new old new same old same new; do
             n=$((n+1)); out="$GITHUB_WORKSPACE/pair/$n-$t"; mkdir -p "$out"
-            (cd $t && timeout 900 go test -count=1 -tags olcrtc_lean -timeout 14m ./internal/gate -run '^TestGate$' -v \
+            (cd $t && timeout 400 go test -count=1 -tags olcrtc_lean -timeout 6m ./internal/gate -run '^TestGate$' -v \
               -olcrtc.gate -olcrtc.gate-target=local -olcrtc.gate-dir="$out" -olcrtc.gate-providers=mtslink > "$out/run.txt" 2>&1) || true
             python3 - "$out" "$n $t" <<'PY'
-          import glob, json, sys, time
+          import glob, json, re, sys, time
+          lost = sum(len(re.findall("% of pushed packets answered", open(f, errors="replace").read())) for f in glob.glob(sys.argv[1] + "/**/srv.log", recursive=True))
           for f in glob.glob(sys.argv[1] + "/**/gate-report.json", recursive=True):
-              row = []
               for c in json.load(open(f)).get("cells", []):
                   m = c.get("metrics") or {}
-                  if c["scenario"] == "S2": row.append("down %s %.1f Mbit/s, a page beside it %s ms" % (c["status"], m.get("throughput_down_bps", 0) / 1e6, m.get("on_top_p95_ms")))
-                  if c["scenario"] == "S3": row.append("up %s %.1f Mbit/s, a page beside it %s ms" % (c["status"], m.get("throughput_up_bps", 0) / 1e6, m.get("on_top_p95_ms")))
-              print("PAIR", time.strftime("%H:%M"), sys.argv[2], "|", " | ".join(row), flush=True)
+                  if c["scenario"] == "S2": print("PAIR", time.strftime("%H:%M:%S"), sys.argv[2], "| down %.1f page %s losses %d %s" % (m.get("throughput_down_bps", 0) / 1e6, m.get("on_top_p95_ms"), lost, c["status"]), flush=True)
           PY
           done
       - name: Keep the reports
