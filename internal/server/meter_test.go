@@ -122,8 +122,9 @@ func TestStatsHandlerReportsTheLinkState(t *testing.T) {
 				t.Fatalf("bad json: %v (%s)", err, rec.Body.String())
 			}
 			// ai-generated: zero is explicit even with no authenticated clients.
-			if len(raw) != 4 || raw["keys"] == nil || raw["total"] == nil || string(raw["activeSessions"]) != "0" {
-				t.Fatalf("the /stats object is no longer {link, activeSessions, keys, total}: %s", rec.Body.String())
+			if len(raw) != 5 || raw["keys"] == nil || raw["total"] == nil || string(raw["active_sessions"]) != "0" ||
+				string(raw["epoch"]) != strconv.Quote(m.epoch) {
+				t.Fatalf("the /stats object is no longer {link, epoch, active_sessions, keys, total}: %s", rec.Body.String())
 			}
 			if got := string(raw["link"]); got != strconv.Quote(string(state)) {
 				t.Fatalf("link = %s, want %s", got, strconv.Quote(string(state)))
@@ -216,14 +217,13 @@ func TestStatsSessionsAndEpoch(t *testing.T) {
 			t.Fatal(err)
 		}
 		if body.ActiveSessions != want {
-			t.Fatalf("activeSessions = %d, want %d", body.ActiveSessions, want)
+			t.Fatalf("active_sessions = %d, want %d", body.ActiveSessions, want)
 		}
-		epoch := rec.Header().Get("Olcrtc-Meter-Epoch")
-		id, err := uuid.Parse(epoch)
-		if err != nil || id.String() != epoch || id.Version() != 4 {
-			t.Fatalf("invalid meter epoch %q", epoch)
+		id, err := uuid.Parse(body.Epoch)
+		if err != nil || id.String() != body.Epoch || id.Version() != 4 {
+			t.Fatalf("invalid meter epoch %q", body.Epoch)
 		}
-		return epoch
+		return body.Epoch
 	}
 	epoch := poll(0)
 	_, one := rig.join(t, "one", ringPSKA)
@@ -290,16 +290,12 @@ func waitForTraffic(t *testing.T, m *meter, key string, want StatsDirection) {
 	}
 }
 
-// ai-generated: an access log can still resolve keys with statistics disabled.
-func TestMeterDisabled(t *testing.T) {
-	logOnly := &meter{sessionKey: make(map[string]string)}
-	logOnly.bind("sid", "key")
-	if logOnly.keyOf("sid") != "key" {
-		t.Fatal("lost access log binding")
-	}
-	for _, m := range []*meter{nil, logOnly} {
+// ai-generated: a server built by hand has no meter, and a session may have
+// no key: neither is counted, and neither fails.
+func TestUnmeteredSessionHasNoCounters(t *testing.T) {
+	for _, m := range []*meter{nil, newMeter()} {
 		if up, down := m.countersFor("sid"); up != nil || down != nil {
-			t.Fatal("got live counters with stats disabled")
+			t.Fatal("got counters for a session bound to no key")
 		}
 	}
 }

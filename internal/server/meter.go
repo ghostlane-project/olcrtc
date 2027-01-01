@@ -56,8 +56,7 @@ func (m *meter) bind(sessionID, keyID string) {
 	}
 	m.mu.Lock()
 	m.sessionKey[sessionID] = keyID
-	// ai-generated: the access log alone needs only the binding.
-	if m.perKey != nil && m.perKey[keyID] == nil {
+	if m.perKey[keyID] == nil {
 		m.perKey[keyID] = &keyCounters{}
 	}
 	m.mu.Unlock()
@@ -77,9 +76,10 @@ func (m *meter) keyOf(sessionID string) string {
 }
 
 // countersFor resolves a flow once, so a later bind cannot move its bytes.
+// Both are nil for a session that was bound to no key.
 // ai-generated: return optional live totals without locking on each write.
 func (m *meter) countersFor(sessionID string) (*atomic.Uint64, *atomic.Uint64) {
-	if m == nil || m.perKey == nil {
+	if m == nil {
 		return nil, nil
 	}
 	m.mu.Lock()
@@ -105,8 +105,15 @@ type StatsBody struct {
 	// It was added beside the totals rather than inside them so a parser
 	// that only knows the totals keeps working.
 	Link LinkState `json:"link"`
+	// Epoch names this run of the counters: a UUID drawn when the server
+	// starts. Another value between two samples means that the counts began
+	// anew, which the counts cannot say where they have already passed the
+	// last sample.
+	//
+	// ai-generated: the field.
+	Epoch string `json:"epoch"`
 	// ai-generated: authenticated sessions, including idle ones.
-	ActiveSessions int `json:"activeSessions"` //nolint:tagliatelle // existing collectors use camelCase
+	ActiveSessions int `json:"active_sessions"`
 	// Reason is why the service refused the last join, as a bounded code
 	// (auth.Reasoned: link_unknown, guests_refused, vk_error for vkteams),
 	// while the link is not up; absent when the link is up or no refusal
@@ -156,9 +163,9 @@ func (m *meter) statsHandler(
 ) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/stats", func(w http.ResponseWriter, _ *http.Request) {
-		// ai-generated: attach the meter lifetime and the current session count.
-		w.Header().Set("Olcrtc-Meter-Epoch", m.epoch)
 		body := m.snapshot()
+		// ai-generated: the meter's lifetime and the current session count.
+		body.Epoch = m.epoch
 		body.ActiveSessions = activeSessions()
 		body.Link = link()
 		body.ServerKey = serverKey

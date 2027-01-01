@@ -116,9 +116,9 @@ A server whose keys are in `crypto.keys_file` reads the file again on `SIGHUP`, 
 
 With `stats.listen` enabled, `GET /stats` reports cumulative payload bytes in `keys` by key ID and in `total` across those keys. Both include open TCP streams and UDP flows. `up` counts bytes forwarded from clients to destinations and `down` counts bytes sent back. Closing a flow does not add its bytes again.
 
-`activeSessions` counts authenticated tunnel sessions, including idle ones. A client can have several sessions. A server with `link` set to `up` and `activeSessions` equal to zero is in the room with no authenticated clients.
+`active_sessions` counts authenticated tunnel sessions, including idle ones. A client can have several sessions. A server with `link` set to `up` and `active_sessions` equal to zero is in the room with no authenticated clients.
 
-The `Olcrtc-Meter-Epoch` response header holds a UUID for the lifetime of the meter. If it changes between polls, the counters started over. Use the new values as bytes since the reset, even if they exceed the previous sample. Counts are held in memory.
+`epoch` is a UUID for the lifetime of the counters, which are held in memory. If it changes between polls, they started over: use the new values as bytes since the reset, even if they exceed the previous sample.
 
 ## Server identity
 
