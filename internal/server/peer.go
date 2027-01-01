@@ -91,14 +91,21 @@ func (ps *peerSession) sid() string {
 	return ps.sessionID
 }
 
-func (ps *peerSession) setHandshake(result handshakeResult) bool {
-	ps.mu.Lock()
-	defer ps.mu.Unlock()
-	if ps.closed {
+// ai-generated: publish the binding and active session before UDP can read
+// the ID or closeSnapshot can take responsibility for ending the session.
+func (s *Server) setPeerHandshake(peer *peerSession, result handshakeResult) bool {
+	peer.mu.Lock()
+	if peer.closed {
+		peer.mu.Unlock()
 		return false
 	}
-	ps.sessionID = result.sessionID
-	ps.deviceID = result.deviceID
+	s.meter.bind(result.sessionID, peer.group.KeyID())
+	s.recordPeerOpen(result.sessionID, result.deviceID)
+	peer.sessionID = result.sessionID
+	peer.deviceID = result.deviceID
+	peer.mu.Unlock()
+
+	s.logPeerOpen(result.sessionID, result.deviceID)
 	return true
 }
 
@@ -470,15 +477,13 @@ func (s *Server) acceptPeerHandshake(ctx context.Context, peer *peerSession) {
 			s.removePeer(peer, "handshake failed")
 			return
 		}
-		if !peer.setHandshake(handshakeResult{sessionID: sessionID, deviceID: hello.DeviceID}) {
+		if !s.setPeerHandshake(peer, handshakeResult{sessionID: sessionID, deviceID: hello.DeviceID}) {
 			_ = stream.Close()
 			return
 		}
-		s.meter.bind(sessionID, peer.group.KeyID())
 		peer.signalReady()
 		s.health.RecordSession(sessionID)
 		s.onOpen(sessionID, hello.DeviceID, hello.Claims)
-		s.trackPeerOpen(sessionID, hello.DeviceID)
 		logger.Infof("peer session %s opened (peer=%s device=%s)", sessionID, peer.peerID, hello.DeviceID)
 		s.startPeerControlLoop(ctx, peer, stream)
 		return
@@ -573,21 +578,15 @@ func (s *Server) establishPeerSession(peer *peerSession) bool {
 		s.removePeer(peer, "handshake failed")
 		return false
 	}
-	if !peer.setHandshake(result) {
+	if !s.setPeerHandshake(peer, result) {
 		// ai-generated: the close of a session the peer's teardown cannot
 		// see (olcrtc#49). The peer was ended while its hello was being
 		// answered - it started its session over - and the session opened
 		// for that hello is on no peer to be closed with it.
 		_ = stream.Close()
 		s.onClose(result.sessionID, "closed")
-		s.trackPeerClose(result.sessionID, "closed")
 		return false
 	}
-	// This is the handshake path of transports that route peers without a
-	// per-peer control plane (datachannel over jitsi or livekit): the meter
-	// learns the session's key here, as acceptPeerHandshake does for the
-	// control-plane path.
-	s.meter.bind(result.sessionID, peer.group.KeyID())
 	s.startPeerControlLoop(ctx, peer, stream)
 	return true
 }
@@ -776,13 +775,17 @@ func notifyPeerClose(stream *smux.Stream) {
 	}
 }
 
-func (s *Server) trackPeerOpen(sessionID, deviceID string) {
+// ai-generated: only the map update belongs under the peer lock.
+func (s *Server) recordPeerOpen(sessionID, deviceID string) {
 	s.peersMu.Lock()
 	s.peerStats[sessionID] = peerStat{deviceID: deviceID, openedAt: time.Now()}
-	line := s.peersLineLocked()
 	s.peersMu.Unlock()
+}
+
+// ai-generated: keep logging outside the lifecycle locks.
+func (s *Server) logPeerOpen(sessionID, deviceID string) {
 	logger.Infof("peer connected: device=%s session=%s", deviceID, sessionID)
-	logger.Infof("%s", line)
+	s.logPeersLine()
 }
 
 func (s *Server) trackPeerClose(sessionID, reason string) {

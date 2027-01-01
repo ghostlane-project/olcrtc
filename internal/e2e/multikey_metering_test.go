@@ -58,7 +58,7 @@ func TestMultiKeySecondRingKeyMetersFullStack(t *testing.T) {
 		sent += echoOnce(t, tunnel.socksAddr, echoAddr, "olcrtc-metered")
 	}
 
-	// The meter counts a stream once its copy loops finish, so poll.
+	// The last write can still be returning when the echo reaches the client.
 	wantID := keyID(t, altKeyHex)
 	otherID := keyID(t, testKeyHex)
 	deadline := time.Now().Add(15 * time.Second)
@@ -112,10 +112,9 @@ func TestMultiKeyUDPDatagramMetersByPinnedKeyFullStack(t *testing.T) {
 		t.Fatalf("udp echo = %q, want %q", got, payload)
 	}
 
-	// The meter counts a flow when it closes; tearing the association down
-	// sends the flow-close frames to the server.
-	_ = udpConn.Close()
-	_ = tcpConn.Close()
+	// ai-generated: poll while the association and its UDP flow are still open.
+	defer func() { _ = udpConn.Close() }()
+	defer func() { _ = tcpConn.Close() }()
 
 	wantID := keyID(t, altKeyHex)
 	otherID := keyID(t, testKeyHex)
@@ -123,13 +122,13 @@ func TestMultiKeyUDPDatagramMetersByPinnedKeyFullStack(t *testing.T) {
 	var stats server.StatsBody
 	for time.Now().Before(deadline) {
 		stats = fetchStats(t, tunnel.statsAddr)
-		if d := stats.Keys[wantID]; d.Up > 0 && d.Down > 0 {
+		if d := stats.Keys[wantID]; d.Up >= uint64(len(payload)) && d.Down >= uint64(len(payload)) {
 			break
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 	d := stats.Keys[wantID]
-	if d.Up == 0 || d.Down == 0 {
+	if d.Up < uint64(len(payload)) || d.Down < uint64(len(payload)) {
 		t.Fatalf("UDP flow not metered to the pinned key %s: %+v", wantID, stats)
 	}
 	if leaked, ok := stats.Keys[otherID]; ok && (leaked.Up > 0 || leaked.Down > 0) {

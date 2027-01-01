@@ -112,6 +112,14 @@ crypto:
 
 A server whose keys are in `crypto.keys_file` reads the file again on `SIGHUP`, with the same rules as at start, and swaps the ring in place: a new key pairs at once, a connected peer whose key is still in the file keeps running, and a peer whose key was removed is closed. A file that cannot be read, holds a bad key or holds no key stops the server with an error, so that its supervisor starts it again from the file. With inline `crypto.keys` or a single `crypto.key` there is nothing to reload: `SIGHUP` only logs that.
 
+## Server statistics
+
+With `stats.listen` enabled, `GET /stats` reports cumulative payload bytes in `keys` by key ID and in `total` across those keys. Both include open TCP streams and UDP flows. `up` counts bytes forwarded from clients to destinations and `down` counts bytes sent back. Closing a flow does not add its bytes again.
+
+`activeSessions` counts authenticated tunnel sessions, including idle ones. A client can have several sessions. A server with `link` set to `up` and `activeSessions` equal to zero is in the room with no authenticated clients.
+
+The `Olcrtc-Meter-Epoch` response header holds a UUID for the lifetime of the meter. If it changes between polls, the counters started over. Use the new values as bytes since the reset, even if they exceed the previous sample. Counts are held in memory.
+
 ## Server identity
 
 A room key says who may be in the room. It does not say which of the key's holders is the server. A server with an identity of its own can prove that:

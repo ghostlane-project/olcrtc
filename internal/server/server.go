@@ -239,12 +239,18 @@ func Run(ctx context.Context, cfg Config) error {
 		socksProxyUser: cfg.SOCKSProxyUser, socksProxyPass: cfg.SOCKSProxyPass,
 		liveness: cfg.Liveness, health: runtime.NewHealthTracker(cfg.OnHealth),
 		peerSessions: make(map[string]*peerSession), peerStats: make(map[string]peerStat),
-		done: make(chan struct{}), meter: newMeter(),
+		done:        make(chan struct{}),
 		udpDisabled: cfg.UDPDisabled, maxUDPFlows: normalizeMaxUDPFlows(cfg.UDPMaxFlows),
 		// ai-generated: the test hook (egress hardening); a release build
 		// has no hook and always keeps the policy.
 		unsafeAllowPrivateTargets: cfg.UnsafeAllowPrivateTargets || testhooks.AllowPrivateTargets(),
 		udpFlows:                  make(map[serverUDPKey]*serverUDPFlow),
+	}
+	// ai-generated: skip traffic counters when stats are off, but keep key IDs for access lines.
+	if cfg.StatsListen != "" {
+		s.meter = newMeter()
+	} else if cfg.AccessLog != "" {
+		s.meter = &meter{sessionKey: make(map[string]string)}
 	}
 	// ai-generated: the access log, which names a stream's key by the meter's
 	// binding (access_log).
@@ -300,7 +306,14 @@ func (s *Server) statsHandler() http.Handler {
 	if s.identity != nil {
 		serverKey = crypto.PublicHex(s.identity)
 	}
-	return s.meter.statsHandler(s.LinkState, auth.LastReason, serverKey)
+	return s.meter.statsHandler(s.LinkState, auth.LastReason, serverKey, s.activeSessionCount)
+}
+
+// ai-generated: count authenticated sessions under the existing peer lock.
+func (s *Server) activeSessionCount() int {
+	s.peersMu.Lock()
+	defer s.peersMu.Unlock()
+	return len(s.peerStats)
 }
 
 // serveStats exposes per-key byte totals on a loopback endpoint an operator's

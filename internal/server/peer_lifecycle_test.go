@@ -111,6 +111,43 @@ func TestPeerPlaneAttachmentConcurrent(t *testing.T) {
 	}
 }
 
+// ai-generated: onOpen can overlap a reconnect before the control loop starts.
+func TestControlPeerClosedDuringOpenLeavesNoActiveSession(t *testing.T) {
+	s, cleanup := newPeerLifecycleServer(t)
+	defer cleanup()
+	server, client, closePair := smuxPair(t)
+	defer closePair()
+	peer := newPeerSession("peer", true, muxconn.PrePinned(newServerTestKeys(t), "key"))
+	peer.controlSess = server
+	s.peerSessions[peer.peerID] = peer
+	closed := 0
+	s.onClose = func(string, string) { closed++ }
+	s.onOpen = func(string, string, map[string]any) {
+		s.endPeer(peer, "reconnect", false)
+	}
+
+	stream, err := client.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.acceptPeerHandshake(t.Context(), peer)
+	}()
+	if _, _, err = handshake.Client(stream, "device", nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("closing the peer during onOpen blocked the handshake")
+	}
+	if got := s.activeSessionCount(); closed != 1 || got != 0 {
+		t.Fatalf("close callbacks = %d, active sessions = %d, want 1 and 0", closed, got)
+	}
+}
+
 func TestRejectedPeerHandshakeWakesServePeer(t *testing.T) {
 	dataServer, _, cleanupData := smuxPair(t)
 	defer cleanupData()

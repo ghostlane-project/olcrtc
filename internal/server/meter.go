@@ -13,21 +13,26 @@ import (
 	"encoding/json"
 	"net/http"
 	"sync"
+	"sync/atomic"
+
+	"github.com/google/uuid"
 
 	"github.com/openlibrecommunity/olcrtc/internal/muxconn"
 )
 
 // keyCounters holds one key's cumulative byte totals since srv start.
 // up = client→internet, down = internet→client.
+// ai-generated: independent counters updated by concurrent writers.
 type keyCounters struct {
-	up   uint64
-	down uint64
+	up   atomic.Uint64
+	down atomic.Uint64
 }
 
 // meter accumulates per-key traffic and maps sessions to their paired key.
-// Safe for concurrent use: OnTraffic fires from many stream goroutines while
-// the stats handler reads snapshots.
+// The lock protects bindings and bucket creation. Buckets outlive their flows.
 type meter struct {
+	// ai-generated: a fresh epoch for each set of counters.
+	epoch      string
 	mu         sync.Mutex
 	perKey     map[string]*keyCounters
 	sessionKey map[string]string // sessionID -> keyID
@@ -35,6 +40,7 @@ type meter struct {
 
 func newMeter() *meter {
 	return &meter{
+		epoch:      uuid.NewString(),
 		perKey:     make(map[string]*keyCounters),
 		sessionKey: make(map[string]string),
 	}
@@ -50,7 +56,8 @@ func (m *meter) bind(sessionID, keyID string) {
 	}
 	m.mu.Lock()
 	m.sessionKey[sessionID] = keyID
-	if _, ok := m.perKey[keyID]; !ok {
+	// ai-generated: the access log alone needs only the binding.
+	if m.perKey != nil && m.perKey[keyID] == nil {
 		m.perKey[keyID] = &keyCounters{}
 	}
 	m.mu.Unlock()
@@ -69,24 +76,19 @@ func (m *meter) keyOf(sessionID string) string {
 	return m.sessionKey[sessionID]
 }
 
-// add attributes a finished stream's byte counts to the session's key. A
-// session with no bound key is silently skipped.
-func (m *meter) add(sessionID string, up, down uint64) {
-	if m == nil {
-		return
+// countersFor resolves a flow once, so a later bind cannot move its bytes.
+// ai-generated: return optional live totals without locking on each write.
+func (m *meter) countersFor(sessionID string) (*atomic.Uint64, *atomic.Uint64) {
+	if m == nil || m.perKey == nil {
+		return nil, nil
 	}
 	m.mu.Lock()
-	keyID, ok := m.sessionKey[sessionID]
-	if ok {
-		c := m.perKey[keyID]
-		if c == nil {
-			c = &keyCounters{}
-			m.perKey[keyID] = c
-		}
-		c.up += up
-		c.down += down
-	}
+	c := m.perKey[m.sessionKey[sessionID]]
 	m.mu.Unlock()
+	if c == nil {
+		return nil, nil
+	}
+	return &c.up, &c.down
 }
 
 // StatsDirection is one {up,down} pair in the /stats JSON. Exported so the
@@ -103,6 +105,8 @@ type StatsBody struct {
 	// It was added beside the totals rather than inside them so a parser
 	// that only knows the totals keeps working.
 	Link LinkState `json:"link"`
+	// ai-generated: authenticated sessions, including idle ones.
+	ActiveSessions int `json:"activeSessions"` //nolint:tagliatelle // existing collectors use camelCase
 	// Reason is why the service refused the last join, as a bounded code
 	// (auth.Reasoned: link_unknown, guests_refused, vk_error for vkteams),
 	// while the link is not up; absent when the link is up or no refusal
@@ -127,9 +131,11 @@ func (m *meter) snapshot() StatsBody {
 	defer m.mu.Unlock()
 	resp := StatsBody{Keys: make(map[string]StatsDirection, len(m.perKey))}
 	for keyID, c := range m.perKey {
-		resp.Keys[keyID] = StatsDirection{Up: c.up, Down: c.down}
-		resp.Total.Up += c.up
-		resp.Total.Down += c.down
+		// ai-generated: use the same sample for the key and its contribution to total.
+		counts := StatsDirection{Up: c.up.Load(), Down: c.down.Load()}
+		resp.Keys[keyID] = counts
+		resp.Total.Up += counts.Up
+		resp.Total.Down += counts.Down
 	}
 	return resp
 }
@@ -142,10 +148,18 @@ func (m *meter) snapshot() StatsBody {
 //
 // ai-generated: the link and reason parameters and the StatsBody fields they
 // fill.
-func (m *meter) statsHandler(link func() LinkState, reason func() string, serverKey string) http.Handler {
+func (m *meter) statsHandler(
+	link func() LinkState,
+	reason func() string,
+	serverKey string,
+	activeSessions func() int,
+) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/stats", func(w http.ResponseWriter, _ *http.Request) {
+		// ai-generated: attach the meter lifetime and the current session count.
+		w.Header().Set("Olcrtc-Meter-Epoch", m.epoch)
 		body := m.snapshot()
+		body.ActiveSessions = activeSessions()
 		body.Link = link()
 		body.ServerKey = serverKey
 		body.PairDropped = muxconn.PairDropped()
