@@ -45,7 +45,7 @@ jobs:
           OLCRTC_GATE_MTSLINK_ROOMS: ${{ secrets.GATE_MTSLINK_ROOMS }}
         run: |
           n=0
-          for t in old new new old old new; do
+          for t in new old old new new old old new old new; do
             n=$((n+1)); out="$GITHUB_WORKSPACE/pair/$n-$t"; mkdir -p "$out"
             (cd $t && timeout 900 go test -count=1 -tags olcrtc_lean -timeout 14m ./internal/gate -run '^TestGate$' -v \
               -olcrtc.gate -olcrtc.gate-target=local -olcrtc.gate-dir="$out" -olcrtc.gate-providers=mtslink > "$out/run.txt" 2>&1) || true
