@@ -6,8 +6,10 @@ on:
   # whole matrix and the live gate again on it.
   push:
     branches: ["**"]
+  # A fork's pull request gets everything but the live gate (the fork rule at
+  # gate-local).
   pull_request:
-    branches: ["main", "master"]
+    branches: ["main", "master", "proofkit"]
   workflow_dispatch:
 
 # ai-generated: one run per ref. A force-push while a run is in flight (a
@@ -218,6 +220,9 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           done
 
+      # The head repository is compared by name, which holds whether or not this
+      # repository is itself a fork (head.repo.fork would be true for every
+      # branch of a forked repository).
       - name: Say why a fork's pull request runs no gate
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
         run: |
@@ -263,10 +268,9 @@ jobs:
     # job does not run for one. It shows as skipped and gate-plan's summary
     # says why, but GitHub counts a job skipped by `if:` as passing for a
     # required check: a fork's pull request first gets the gate on the push
-    # that merges it. On this repository's own events it always runs, and a
-    # missing secret fails it. The head repository is compared by name,
-    # which holds whether or not this repository is itself a fork
-    # (head.repo.fork would be true for every branch of a forked repository).
+    # that merges it. A branch of this repository has its gate on the push of
+    # the branch, where a missing secret fails it, and not a second time on
+    # its pull request: both would want the same rooms.
     name: Gate (${{ matrix.provider }})
     strategy:
       fail-fast: false
@@ -292,9 +296,7 @@ jobs:
     needs: [gate-plan, hygiene, lint, test]
     # The fork rule, and gate-plan's verdict on whether this branch can change
     # what a real relay sees (see there).
-    if: >-
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-      && needs.gate-plan.outputs.live == 'true'
+    if: github.event_name != 'pull_request' && needs.gate-plan.outputs.live == 'true'
     runs-on: ubuntu-latest
     # The job holds the secrets: its token only reads the repository, and
     # checkout leaves no credential in .git/config for the test's children.
