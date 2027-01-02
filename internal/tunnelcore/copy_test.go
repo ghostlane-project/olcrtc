@@ -94,7 +94,8 @@ func TestCopyBidirectionalClosesAHalfOpenConnAfterTheGrace(t *testing.T) {
 	right := newBlockingConn()
 	const grace = 20 * time.Millisecond
 	started := time.Now()
-	counts, err := copyBidirectional(context.Background(), left, right, grace)
+	// ai-generated: exercise half-open handling without metering.
+	counts, err := copyBidirectional(context.Background(), left, right, grace, nil, nil)
 	if !errors.Is(err, ErrHalfOpenIdle) {
 		t.Fatalf("copyBidirectional() error = %v, want ErrHalfOpenIdle", err)
 	}
@@ -136,11 +137,31 @@ func TestCopyBidirectionalGraceRunsFromTheLastByte(t *testing.T) {
 	left := &memoryConn{reader: bytes.NewReader(nil)}
 	right := &trickleConn{blockingConn: newBlockingConn(), every: 5 * time.Millisecond}
 	right.remaining.Store(10)
-	counts, err := copyBidirectional(context.Background(), left, right, 20*time.Millisecond)
+	// ai-generated: exercise half-open handling without metering.
+	counts, err := copyBidirectional(context.Background(), left, right, 20*time.Millisecond, nil, nil)
 	if !errors.Is(err, ErrHalfOpenIdle) {
 		t.Fatalf("copyBidirectional() error = %v, want ErrHalfOpenIdle once the trickle stopped", err)
 	}
 	if counts.RightToLeft != 10 {
 		t.Fatalf("counts = %+v, want every trickled byte delivered before the close", counts)
+	}
+}
+
+// ai-generated: isolate the extra counter update from socket and buffer costs.
+func BenchmarkCounterWrite(b *testing.B) {
+	for _, enabled := range []bool{false, true} {
+		name := "disabled"
+		w := countingWriter{Writer: io.Discard, moved: new(atomic.Uint64)}
+		if enabled {
+			name = "enabled"
+			w.traffic = new(atomic.Uint64)
+		}
+		b.Run(name, func(b *testing.B) {
+			buf := make([]byte, 32*1024)
+			b.ReportAllocs()
+			for b.Loop() {
+				_, _ = w.Write(buf)
+			}
+		})
 	}
 }

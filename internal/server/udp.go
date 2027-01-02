@@ -24,7 +24,7 @@ import (
 // SOCKS5 UDP relay, server side: every datagram a peer sends is opened with
 // the key its pin group settled on, decoded as a udpwire frame and relayed
 // to the target as a flow keyed by (peer, flow id); replies travel back
-// sealed under the same key. Flows are metered like streams when they close.
+// sealed under the same key. Payload bytes are metered as they move.
 //
 // ai-generated: ported from the fork onto the v2 key sets.
 
@@ -66,7 +66,9 @@ type serverUDPFlow struct {
 	sessionID string
 	// group is the pin group this flow's peer was in; replies are sealed
 	// under its keys, so a flow always answers in the key that opened it.
-	group     *muxconn.PinGroup
+	group *muxconn.PinGroup
+	// ai-generated: shared key totals alongside the per-flow callback totals.
+	up, down  *atomic.Uint64
 	bytesIn   atomic.Uint64
 	bytesOut  atomic.Uint64
 	closeOnce sync.Once
@@ -122,6 +124,10 @@ func (s *Server) handleDatagram(peerID string, ciphertext []byte) {
 	n, err := flow.conn.Write(frame.Payload)
 	if n > 0 {
 		flow.bytesIn.Add(uint64(n))
+		// ai-generated: count only forwarded payload bytes.
+		if flow.up != nil {
+			flow.up.Add(uint64(n))
+		}
 		flow.touch(time.Now())
 	}
 	if err != nil {
@@ -159,7 +165,10 @@ func (s *Server) getOrCreateUDPFlow(
 		return nil, err
 	}
 
+	// ai-generated: bind both directions before publishing the flow.
+	up, down := s.meter.countersFor(sessionID)
 	flow := &serverUDPFlow{
+		up: up, down: down,
 		key:       key,
 		conn:      conn,
 		endpoint:  endpoint,
@@ -390,6 +399,10 @@ func (s *Server) readUDPFlow(flow *serverUDPFlow) {
 		}
 		if s.sendUDPFrame(flow.key.peerID, flow.group, frame) {
 			flow.bytesOut.Add(uint64(n))
+			// ai-generated: count only forwarded payload bytes.
+			if flow.down != nil {
+				flow.down.Add(uint64(n))
+			}
 		}
 	}
 }
@@ -487,9 +500,6 @@ func (s *Server) finishUDPFlow(flow *serverUDPFlow) {
 		if flow.sessionID == "" || (bytesIn == 0 && bytesOut == 0) {
 			return
 		}
-		// Attribute the flow's bytes to the session's key like a stream:
-		// up is client to internet, which is bytesIn here.
-		s.meter.add(flow.sessionID, bytesIn, bytesOut)
 		if s.onTraffic == nil {
 			return
 		}

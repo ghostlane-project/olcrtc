@@ -636,32 +636,24 @@ func TestDispatchFiresOnTraffic(t *testing.T) {
 	}
 	defer func() { _ = ln.Close() }()
 
-	const greeting = "hi\n"
+	// ai-generated: exchange unequal payloads and keep both directions open for a live snapshot.
+	const greeting, request = "hi\n", "ping"
+	release := make(chan struct{}, 1)
+	t.Cleanup(func() { close(release) })
 	go func() {
 		conn, acceptErr := ln.Accept()
 		if acceptErr != nil {
 			return
 		}
 		defer func() { _ = conn.Close() }()
-		_, _ = conn.Write([]byte(greeting))
+		if _, readErr := io.ReadFull(conn, make([]byte, len(request))); readErr == nil {
+			_, _ = conn.Write([]byte(greeting))
+			<-release
+		}
 	}()
 
-	a, b := net.Pipe()
-	defer func() {
-		_ = a.Close()
-		_ = b.Close()
-	}()
-
-	serverSess, err := smux.Server(a, testSmuxCfg())
-	if err != nil {
-		t.Fatalf("smux.Server() error = %v", err)
-	}
-	defer func() { _ = serverSess.Close() }()
-	clientSess, err := smux.Client(b, testSmuxCfg())
-	if err != nil {
-		t.Fatalf("smux.Client() error = %v", err)
-	}
-	defer func() { _ = clientSess.Close() }()
+	serverSess, clientSess, closePair := smuxPair(t)
+	defer closePair()
 
 	var rec struct {
 		sid     string
@@ -670,6 +662,7 @@ func TestDispatchFiresOnTraffic(t *testing.T) {
 	}
 	recChan := make(chan struct{})
 	s := &Server{
+		meter:     newMeter(),
 		sessionID: "traffic-sid",
 		resolver:  net.DefaultResolver,
 		// ai-generated: the loopback listener needs the egress policy lifted (egress hardening).
@@ -683,6 +676,7 @@ func TestDispatchFiresOnTraffic(t *testing.T) {
 		},
 	}
 
+	s.meter.bind(s.sessionID, "test-key")
 	go func() {
 		stream, acceptErr := serverSess.AcceptStream()
 		if acceptErr != nil {
@@ -715,10 +709,22 @@ func TestDispatchFiresOnTraffic(t *testing.T) {
 	if _, err := io.ReadFull(stream, ack); err != nil {
 		t.Fatalf("read ack: %v", err)
 	}
+	if _, err := stream.Write([]byte(request)); err != nil {
+		t.Fatal(err)
+	}
 	body := make([]byte, len(greeting))
 	if _, err := io.ReadFull(stream, body); err != nil {
 		t.Fatalf("read body: %v", err)
 	}
+	// ai-generated: the callback must wait for close, the meter must not.
+	want := StatsDirection{Up: uint64(len(request)), Down: uint64(len(greeting))}
+	waitForTraffic(t, s.meter, "test-key", want)
+	select {
+	case <-recChan:
+		t.Fatal("onTraffic fired before close")
+	default:
+	}
+	release <- struct{}{}
 	_ = stream.Close()
 
 	select {
@@ -729,8 +735,8 @@ func TestDispatchFiresOnTraffic(t *testing.T) {
 	if rec.sid != "traffic-sid" {
 		t.Fatalf("sid = %q, want traffic-sid", rec.sid)
 	}
-	if rec.out < uint64(len(greeting)) {
-		t.Fatalf("bytesOut = %d, want >= %d", rec.out, len(greeting))
+	if rec.in != want.Up || rec.out != want.Down || s.meter.snapshot().Total != want {
+		t.Fatalf("callback = %d/%d, meter = %+v, want %+v", rec.in, rec.out, s.meter.snapshot().Total, want)
 	}
 }
 
@@ -844,6 +850,7 @@ func TestAcceptSingletonHandshakeStoresServerFields(t *testing.T) {
 	s := newHandshakeServer()
 	s.liveness = control.Config{Interval: time.Hour, Timeout: time.Hour, Failures: 1}
 	s.meter = newMeter()
+	s.session = serverSess
 	s.group = muxconn.PrePinned(newServerTestKeys(t), "key-single")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
@@ -873,6 +880,30 @@ func TestAcceptSingletonHandshakeStoresServerFields(t *testing.T) {
 	}
 	if got := meteredKey(s.meter, s.currentSessionID()); got != "key-single" {
 		t.Fatalf("meter bound the session to key %q, want key-single", got)
+	}
+}
+
+// ai-generated: a singleton replaced during onOpen must not publish the old session.
+func TestSingletonClosedDuringOpenLeavesNoActiveSession(t *testing.T) {
+	server, client, cleanup := smuxPair(t)
+	defer cleanup()
+	s := newHandshakeServer()
+	s.session = server
+	s.group = muxconn.PrePinned(newServerTestKeys(t), "key")
+	s.meter = newMeter()
+	closed := 0
+	s.onOpen = func(string, string, map[string]any) { s.closeSession() }
+	s.onClose = func(string, string) { closed++ }
+	stream, err := client.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _, _ = handshake.Client(stream, "device", nil) }()
+	if s.acceptSingletonHandshake(t.Context(), server) {
+		t.Fatal("accepted a session that was closed during onOpen")
+	}
+	if closed != 1 || s.activeSessionCount() != 0 || s.currentSessionID() != "" {
+		t.Fatalf("close callbacks = %d, active sessions = %d", closed, s.activeSessionCount())
 	}
 }
 
@@ -952,7 +983,7 @@ func TestPeerSessionConcurrentAccess(t *testing.T) {
 			defer wg.Done()
 			switch i % 4 {
 			case 0:
-				ps.setHandshake(handshakeResult{sessionID: "sid", deviceID: "dev"})
+				s.setPeerHandshake(ps, handshakeResult{sessionID: "sid", deviceID: "dev"})
 			case 1:
 				ps.attachData(muxconn.New(ln, keys), nil)
 			case 2:

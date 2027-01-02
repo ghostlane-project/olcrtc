@@ -390,11 +390,12 @@ func (s *Server) dispatch(ctx context.Context, stream *smux.Stream, request Conn
 	if _, err := stream.Write([]byte{tunnelcore.ConnectAckOK}); err != nil {
 		return
 	}
-	counts, copyErr := tunnelcore.CopyBidirectional(ctx, stream, conn)
+	// ai-generated: account for bytes while the stream is open.
+	up, down := s.meter.countersFor(sessionID)
+	counts, copyErr := tunnelcore.CopyBidirectionalMetered(ctx, stream, conn, up, down)
 	if errors.Is(copyErr, tunnelcore.ErrHalfOpenIdle) {
 		logger.Debugf("sid=%d %s closed: half-open and silent for %s", stream.ID(), addr, tunnelcore.HalfOpenGrace)
 	}
-	s.meter.add(sessionID, counts.LeftToRight, counts.RightToLeft)
 	if s.onTraffic != nil {
 		s.onTraffic(sessionID, addr, counts.LeftToRight, counts.RightToLeft)
 	}

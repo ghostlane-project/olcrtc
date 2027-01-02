@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openlibrecommunity/olcrtc/internal/muxconn"
 	"github.com/openlibrecommunity/olcrtc/internal/udpwire"
 )
 
@@ -16,6 +17,35 @@ const (
 	testUDPDNSGoogle     = "8.8.8.8"
 	testUDPDNSCloudflare = "1.1.1.1"
 )
+
+// ai-generated: UDP can see the session ID before the handshake signals readiness.
+func TestFirstUDPFlowHasCountersAsSoonAsPeerHasSessionID(t *testing.T) {
+	s, cleanup := newPeerLifecycleServer(t)
+	defer cleanup()
+	s.meter = newMeter()
+	s.unsafeAllowPrivateTargets = true
+	s.udpFlows = make(map[serverUDPKey]*serverUDPFlow)
+	peer := newPeerSession(testUDPPeerID, true, muxconn.PrePinned(newServerTestKeys(t), "key"))
+	s.peerSessions[peer.peerID] = peer
+	if !s.setPeerHandshake(peer, handshakeResult{sessionID: testUDPSessionID, deviceID: "device"}) {
+		t.Fatal("handshake refused")
+	}
+
+	key := serverUDPKey{peerID: peer.peerID, flowID: 1}
+	target := udpwire.Endpoint{Host: testConnectAddr, Port: 40001}
+	flow, err := s.getOrCreateUDPFlow(key, target, s.udpSessionID(peer.peerID), peer.group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if flow.up == nil || flow.down == nil {
+		t.Fatal("first UDP flow has no counters")
+	}
+	flow.up.Add(3)
+	flow.down.Add(7)
+	if got := s.meter.snapshot().Keys["key"]; got != (StatsDirection{Up: 3, Down: 7}) {
+		t.Fatalf("first UDP flow attributed %+v to the pinned key", got)
+	}
+}
 
 func TestCloseUDPFlowReportsTrafficOnce(t *testing.T) {
 	left, right := net.Pipe()
@@ -31,8 +61,13 @@ func TestCloseUDPFlowReportsTrafficOnce(t *testing.T) {
 	flow.bytesIn.Store(11)
 	flow.bytesOut.Store(17)
 
+	// ai-generated: these payload bytes have already been counted by the relay.
+	m := newMeter()
+	m.bind(testUDPSessionID, "test-key")
+	m.add(testUDPSessionID, 11, 17)
 	var calls int
 	s := &Server{
+		meter:    m,
 		udpFlows: map[serverUDPKey]*serverUDPFlow{key: flow},
 		onTraffic: func(sessionID, addr string, bytesIn, bytesOut uint64) {
 			calls++
@@ -52,6 +87,9 @@ func TestCloseUDPFlowReportsTrafficOnce(t *testing.T) {
 	s.closeUDPFlow(key)
 	s.finishUDPFlow(flow)
 
+	if got := m.snapshot().Total; got != (StatsDirection{Up: 11, Down: 17}) {
+		t.Fatalf("close changed metered traffic: %+v", got)
+	}
 	if calls != 1 {
 		t.Fatalf("onTraffic calls = %d, want 1", calls)
 	}

@@ -59,19 +59,31 @@ func CopyBidirectional(
 	left io.ReadWriteCloser,
 	right io.ReadWriteCloser,
 ) (CopyCounts, error) {
-	return copyBidirectional(ctx, left, right, HalfOpenGrace)
+	// ai-generated: keep the unmetered path for other callers.
+	return CopyBidirectionalMetered(ctx, left, right, nil, nil)
 }
 
+// CopyBidirectionalMetered also updates optional directional totals on successful writes.
+// ai-generated: live counters for server traffic accounting.
+func CopyBidirectionalMetered(
+	ctx context.Context,
+	left, right io.ReadWriteCloser,
+	up, down *atomic.Uint64,
+) (CopyCounts, error) {
+	return copyBidirectional(ctx, left, right, HalfOpenGrace, up, down)
+}
+
+// ai-generated: pass each destination's counter to its copy loop.
 func copyBidirectional(
 	ctx context.Context,
-	left io.ReadWriteCloser,
-	right io.ReadWriteCloser,
+	left, right io.ReadWriteCloser,
 	grace time.Duration,
+	up, down *atomic.Uint64,
 ) (CopyCounts, error) {
 	var moved atomic.Uint64
 	results := make(chan copyResult, 2)
-	go copyOneWay(results, true, right, left, &moved)
-	go copyOneWay(results, false, left, right, &moved)
+	go copyOneWay(results, true, right, left, &moved, up)
+	go copyOneWay(results, false, left, right, &moved, down)
 
 	var counts CopyCounts
 	closeBoth := func() {
@@ -145,8 +157,15 @@ func drain(results <-chan copyResult, counts *CopyCounts) error {
 	return result.err
 }
 
-func copyOneWay(results chan<- copyResult, leftToRight bool, dst io.Writer, src io.Reader, moved *atomic.Uint64) {
-	n, err := copyStream(countingWriter{dst, moved}, src)
+// ai-generated: pass the direction's usage counter to the destination writer.
+func copyOneWay(
+	results chan<- copyResult,
+	leftToRight bool,
+	dst io.Writer,
+	src io.Reader,
+	moved, traffic *atomic.Uint64,
+) {
+	n, err := copyStream(countingWriter{dst, moved, traffic}, src)
 	result := copyResult{leftToRight: leftToRight, err: err}
 	if n > 0 {
 		result.bytes = uint64(n)
@@ -156,15 +175,21 @@ func copyOneWay(results chan<- copyResult, leftToRight bool, dst io.Writer, src 
 
 // countingWriter adds every byte written to the shared progress counter the
 // half-open grace is measured against.
+// ai-generated: optionally count accepted bytes towards the key as well.
 type countingWriter struct {
 	io.Writer
-	moved *atomic.Uint64
+	moved   *atomic.Uint64
+	traffic *atomic.Uint64
 }
 
 func (w countingWriter) Write(p []byte) (int, error) {
 	n, err := w.Writer.Write(p)
 	if n > 0 {
 		w.moved.Add(uint64(n))
+		// ai-generated: partial writes still count their accepted bytes.
+		if w.traffic != nil {
+			w.traffic.Add(uint64(n))
+		}
 	}
 	return n, err //nolint:wrapcheck // a transparent wrapper; callers classify this error themselves
 }

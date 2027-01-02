@@ -300,7 +300,14 @@ func (s *Server) statsHandler() http.Handler {
 	if s.identity != nil {
 		serverKey = crypto.PublicHex(s.identity)
 	}
-	return s.meter.statsHandler(s.LinkState, auth.LastReason, serverKey)
+	return s.meter.statsHandler(s.LinkState, auth.LastReason, serverKey, s.activeSessionCount)
+}
+
+// ai-generated: count authenticated sessions under the existing peer lock.
+func (s *Server) activeSessionCount() int {
+	s.peersMu.Lock()
+	defer s.peersMu.Unlock()
+	return len(s.peerStats)
 }
 
 // serveStats exposes per-key byte totals on a loopback endpoint an operator's

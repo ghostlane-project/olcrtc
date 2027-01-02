@@ -185,7 +185,6 @@ func (s *Server) answerHello(
 		}
 		s.health.RecordSession(sessionID)
 		s.onOpen(sessionID, hello.DeviceID, hello.Claims)
-		s.trackPeerOpen(sessionID, hello.DeviceID)
 		logger.Infof("session %s opened (device=%s)", sessionID, hello.DeviceID)
 		return stream, handshakeResult{sessionID: sessionID, deviceID: hello.DeviceID}, true
 	}
@@ -206,10 +205,21 @@ func (s *Server) acceptSingletonHandshake(ctx context.Context, session *smux.Ses
 		return false
 	}
 	s.sessMu.Lock()
+	// ai-generated: onOpen ran without the lock. A reconnect may already
+	// have retired this session before its teardown could see the ID.
+	if s.staleReinstall(session) {
+		s.sessMu.Unlock()
+		_ = stream.Close()
+		s.onClose(result.sessionID, "closed")
+		return false
+	}
 	s.deviceID = result.deviceID
 	s.sessionID = result.sessionID
 	s.meter.bind(result.sessionID, s.group.KeyID())
+	// ai-generated: register the singleton under the lock its teardown uses.
+	s.recordPeerOpen(result.sessionID, result.deviceID)
 	s.sessMu.Unlock()
+	s.logPeerOpen(result.sessionID, result.deviceID)
 	s.state.broadcast()
 	s.startControlLoop(ctx, session, stream)
 	return true
